@@ -1,4 +1,4 @@
-import os, glob, time, json, shutil, smtplib, subprocess
+import os, re, glob, time, json, shutil, smtplib, subprocess
 from urllib.parse import urlparse
 from email.message import EmailMessage
 
@@ -475,6 +475,18 @@ def publish_video_story(page_id, token, video_path):
     return True, f'https://www.facebook.com/{page_id}', ''
 
 
+# ========== النشر على تيك توك (حد أقصى 5 هاشتاغات) ==========
+def limit_tiktok_hashtags(text, max_tags=5):
+    count = {'n': 0}
+
+    def repl(m):
+        count['n'] += 1
+        return m.group(0) if count['n'] <= max_tags else ''
+
+    cleaned = re.sub(r'#[^\s#]+', repl, text or '')
+    cleaned = re.sub(r'[ \t]{2,}', ' ', cleaned)
+    cleaned = re.sub(r'\n{3,}', '\n\n', cleaned).strip()
+    return cleaned
 
 
 def publish_tiktok(video_path, title, description):
@@ -484,7 +496,7 @@ def publish_tiktok(video_path, title, description):
     extra = (description or '').strip()
     if extra and extra != caption:
         caption = (caption + '\n' + extra).strip()
-    caption = caption[:2000]
+    caption = limit_tiktok_hashtags(caption, max_tags=5)[:2000]
     try:
         from tiktok_uploader.upload import TikTokUploader
         uploader = TikTokUploader(cookies=TT_COOKIES, headless=True)
