@@ -5,7 +5,8 @@ from email.message import EmailMessage
 import requests
 import yt_dlp
 
-GRAPH = 'https://graph.facebook.com/v23.0'
+GRAPH = '[https://graph.facebook.com/v23.0](https://graph.facebook.com/v23.0)'
+GRAPH_VIDEO = '[https://graph-video.facebook.com/v23.0](https://graph-video.facebook.com/v23.0)'
 TMP_DIR = '/tmp/fb_auto'
 TMP_VID = os.path.join(TMP_DIR, 'vid')
 TMP_IG = os.path.join(TMP_DIR, 'ig')
@@ -45,6 +46,13 @@ def load_json(path, default):
 def save_json(path, data):
     with open(path, 'w', encoding='utf-8') as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
+
+
+def safe_json(resp):
+    try:
+        return resp.json()
+    except Exception:
+        return {'error': {'message': f'HTTP {resp.status_code}: {(resp.text or "")[:300]}'}}
 
 
 def get_ig_cookie():
@@ -290,7 +298,8 @@ def download_yt(url):
                 return True, '', {'media_type': 'video', 'paths': [out_mp4],
                                   'title': info.get('title') or '', 'description': info.get('description') or '',
                                   'prepend_title': True}
-        except Exception:
+        except Exception as e:
+            print(f'     [WARN] YT attempt ({clients or "default"}) failed: {str(e)[:200]}')
             clean_dir(TMP_VID)
     return False, 'yt_download_failed', None
 
@@ -321,7 +330,8 @@ def download_ig(url, kind):
                 mtype = 'story_video' if kind == 'ig_story' else 'video'
                 return True, '', {'media_type': mtype, 'paths': [out_mp4],
                                   'title': title, 'description': desc, 'prepend_title': False}
-        except Exception:
+        except Exception as e:
+            print(f'     [WARN] IG yt-dlp failed: {str(e)[:200]}')
             clean_dir(TMP_VID)
         return False, 'ig_ytdlp_failed', None
 
@@ -382,20 +392,25 @@ def download_ig(url, kind):
 
 # ========== النشر على فيسبوك ==========
 def publish_video(page_id, token, path, title, description, prepend_title=True):
+    if not os.path.exists(path):
+        return False, None, f'file_not_found: {path}'
+    size_mb = os.path.getsize(path) / (1024 * 1024)
+    print(f'     -> Uploading video to Facebook ({size_mb:.1f} MB)...')
     full_desc = ((title + '\n\n' + description).strip() if prepend_title else (description or title).strip())
     with open(path, 'rb') as f:
-        res = requests.post(
-            f'[https://graph-video.facebook.com/v23.0/](https://graph-video.facebook.com/v23.0/){page_id}/videos',
+        resp = requests.post(
+            f'{GRAPH_VIDEO}/{page_id}/videos',
             data={'access_token': token, 'title': title[:255], 'description': full_desc, 'published': 'true'},
             files={'source': f},
             timeout=3600,
-        ).json()
+        )
+    res = safe_json(resp)
     if 'id' not in res:
         return False, None, str(res)
     vid = res['id']
     link = f'[https://www.facebook.com/](https://www.facebook.com/){vid}'
     for _ in range(30):
-        r = requests.get(f'{GRAPH}/{vid}', params={'fields': 'status', 'access_token': token}).json()
+        r = safe_json(requests.get(f'{GRAPH}/{vid}', params={'fields': 'status', 'access_token': token}, timeout=60))
         phase = r.get('status', {}).get('video_status')
         if phase == 'ready':
             return True, link, ''
@@ -408,12 +423,12 @@ def publish_video(page_id, token, path, title, description, prepend_title=True):
 def publish_photos(page_id, token, photo_paths, caption):
     if len(photo_paths) == 1:
         with open(photo_paths[0], 'rb') as f:
-            res = requests.post(
+            res = safe_json(requests.post(
                 f'{GRAPH}/{page_id}/photos',
                 data={'access_token': token, 'caption': caption, 'published': 'true'},
                 files={'source': f},
                 timeout=300,
-            ).json()
+            ))
         if 'id' not in res:
             return False, None, str(res)
         return True, f"[https://www.facebook.com/](https://www.facebook.com/){res.get('post_id') or res['id']}", ''
@@ -421,12 +436,12 @@ def publish_photos(page_id, token, photo_paths, caption):
     media_ids = []
     for p in photo_paths:
         with open(p, 'rb') as f:
-            res = requests.post(
+            res = safe_json(requests.post(
                 f'{GRAPH}/{page_id}/photos',
                 data={'access_token': token, 'published': 'false'},
                 files={'source': f},
                 timeout=300,
-            ).json()
+            ))
         if 'id' not in res:
             return False, None, str(res)
         media_ids.append(res['id'])
@@ -434,7 +449,7 @@ def publish_photos(page_id, token, photo_paths, caption):
     data = {'access_token': token, 'message': caption, 'published': 'true'}
     for idx, mid in enumerate(media_ids):
         data[f'attached_media[{idx}]'] = json.dumps({'media_fbid': mid})
-    res = requests.post(f'{GRAPH}/{page_id}/feed', data=data, timeout=300).json()
+    res = safe_json(requests.post(f'{GRAPH}/{page_id}/feed', data=data, timeout=300))
     if 'id' not in res:
         return False, None, str(res)
     return True, f"[https://www.facebook.com/](https://www.facebook.com/){res['id']}", ''
@@ -442,48 +457,48 @@ def publish_photos(page_id, token, photo_paths, caption):
 
 def publish_photo_story(page_id, token, photo_path):
     with open(photo_path, 'rb') as f:
-        up = requests.post(
+        up = safe_json(requests.post(
             f'{GRAPH}/{page_id}/photos',
             data={'access_token': token, 'published': 'false'},
             files={'source': f},
             timeout=300,
-        ).json()
+        ))
     if 'id' not in up:
         return False, None, str(up)
-    res = requests.post(
+    res = safe_json(requests.post(
         f'{GRAPH}/{page_id}/photo_stories',
         data={'access_token': token, 'photo_id': up['id']},
         timeout=300,
-    ).json()
+    ))
     if not (res.get('success') or 'post_id' in res or 'id' in res):
         return False, None, str(res)
     return True, f'[https://www.facebook.com/](https://www.facebook.com/){page_id}', ''
 
 
 def publish_video_story(page_id, token, video_path):
-    init = requests.post(
+    init = safe_json(requests.post(
         f'{GRAPH}/{page_id}/video_stories',
         data={'access_token': token, 'upload_phase': 'start'},
         timeout=120,
-    ).json()
+    ))
     if 'video_id' not in init or 'upload_url' not in init:
         return False, None, str(init)
     video_id, upload_url = init['video_id'], init['upload_url']
     file_size = os.path.getsize(video_path)
     with open(video_path, 'rb') as f:
-        up = requests.post(
+        up = safe_json(requests.post(
             upload_url,
             headers={'Authorization': f'OAuth {token}', 'offset': '0', 'file_size': str(file_size)},
             data=f,
             timeout=900,
-        ).json()
+        ))
     if not up.get('success'):
         return False, None, str(up)
-    fin = requests.post(
+    fin = safe_json(requests.post(
         f'{GRAPH}/{page_id}/video_stories',
         data={'access_token': token, 'upload_phase': 'finish', 'video_id': video_id},
         timeout=300,
-    ).json()
+    ))
     if not (fin.get('success') or 'post_id' in fin or 'id' in fin):
         return False, None, str(fin)
     return True, f'[https://www.facebook.com/](https://www.facebook.com/){page_id}', ''
@@ -606,7 +621,7 @@ def main():
                     f"الصفحة:\n{page_name}\n\nالعنوان:\n{data['title']}\n\nالوصف:\n{data['description']}\n\nرابط فيسبوك:\n{link}{tt_note}\n\nالرابط الأصلي:\n{item['url']}"
                 )
             else:
-                print(f'     [ERR] Publish failed: {err_pub[:200]}')
+                print(f'     [ERR] Publish failed: {err_pub[:300]}')
 
         if page_name not in seen:
             seen[page_name] = sorted(page_seen)[-500:]
