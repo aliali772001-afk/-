@@ -12,7 +12,7 @@ permissions:
 jobs:
   check-and-publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
 
     steps:
       - name: Checkout repository
@@ -24,19 +24,28 @@ jobs:
           python-version: '3.11'
 
       - name: Install system & Python dependencies
+        env:
+          TT_COOKIES: ${{ secrets.TT_COOKIES }}
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg
           pip install -q -U "yt-dlp[default]" gallery-dl requests
+          if [ -n "$TT_COOKIES" ]; then
+            pip install -q -U tiktok-uploader playwright
+            python3 -m playwright install chromium || true
+            python3 -m playwright install-deps chromium || true
+          fi
 
       - name: Restore optional cookies from Secrets
         env:
           YT_COOKIES: ${{ secrets.YT_COOKIES }}
           IG_COOKIES: ${{ secrets.IG_COOKIES }}
+          TT_COOKIES: ${{ secrets.TT_COOKIES }}
         run: |
           mkdir -p /tmp/fb_auto
           if [ -n "$YT_COOKIES" ]; then printf '%s' "$YT_COOKIES" > /tmp/fb_auto/yt_cookies.txt; fi
           if [ -n "$IG_COOKIES" ]; then printf '%s' "$IG_COOKIES" > /tmp/fb_auto/ig_cookies.txt; fi
+          if [ -n "$TT_COOKIES" ]; then printf '%s' "$TT_COOKIES" > /tmp/fb_auto/tt_cookies.txt; fi
 
       - name: Run auto publisher
         env:

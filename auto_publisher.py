@@ -11,6 +11,7 @@ TMP_VID = os.path.join(TMP_DIR, 'vid')
 TMP_IG = os.path.join(TMP_DIR, 'ig')
 YT_COOKIES = os.path.join(TMP_DIR, 'yt_cookies.txt')
 IG_COOKIES = os.path.join(TMP_DIR, 'ig_cookies.txt')
+TT_COOKIES = os.path.join(TMP_DIR, 'tt_cookies.txt')
 CONFIG_PATH = 'config.json'
 SEEN_PATH = 'seen.json'
 
@@ -474,6 +475,27 @@ def publish_video_story(page_id, token, video_path):
     return True, f'https://www.facebook.com/{page_id}', ''
 
 
+
+
+def publish_tiktok(video_path, title, description):
+    if not (os.path.exists(TT_COOKIES) and os.path.getsize(TT_COOKIES) > 0):
+        return False, 'missing_tt_cookies'
+    caption = (title or '').strip()
+    extra = (description or '').strip()
+    if extra and extra != caption:
+        caption = (caption + '\n' + extra).strip()
+    caption = caption[:2000]
+    try:
+        from tiktok_uploader.upload import TikTokUploader
+        uploader = TikTokUploader(cookies=TT_COOKIES, headless=True)
+        failed = uploader.upload_video(video_path, description=caption)
+        if failed:
+            return False, f'tiktok_failed: {failed}'
+        return True, ''
+    except Exception as e:
+        return False, str(e)[:200]
+
+
 def main():
     cfg = load_json(CONFIG_PATH, {})
     seen = load_json(SEEN_PATH, {})
@@ -548,6 +570,18 @@ def main():
             except Exception as e:
                 err_pub = str(e)
 
+            tt_note = ''
+            if ok_pub and pcfg.get('tiktok_enabled') and mtype == 'video' and data.get('paths'):
+                tt_user = pcfg.get('tiktok_user') or ''
+                print(f'     -> Uploading to TikTok {tt_user}...')
+                ok_tt, err_tt = publish_tiktok(data['paths'][0], data['title'], data['description'])
+                if ok_tt:
+                    print(f'     [OK] TikTok published ({tt_user})')
+                    tt_note = f'\n\nتيك توك ({tt_user}): تم النشر ✅'
+                else:
+                    print(f'     [WARN] TikTok failed ({tt_user}): {err_tt}')
+                    tt_note = f'\n\nتيك توك ({tt_user}): فشل النشر ⚠️ ({err_tt})'
+
             if ok_pub:
                 print(f'     [OK] Published: {link}')
                 page_seen.add(item['id'])
@@ -556,7 +590,7 @@ def main():
                 send_email(
                     email_on,
                     f"تم النشر تلقائياً ({page_name}): {data['title']}",
-                    f"الصفحة:\n{page_name}\n\nالعنوان:\n{data['title']}\n\nالوصف:\n{data['description']}\n\nرابط فيسبوك:\n{link}\n\nالرابط الأصلي:\n{item['url']}"
+                    f"الصفحة:\n{page_name}\n\nالعنوان:\n{data['title']}\n\nالوصف:\n{data['description']}\n\nرابط فيسبوك:\n{link}{tt_note}\n\nالرابط الأصلي:\n{item['url']}"
                 )
             else:
                 print(f'     [ERR] Publish failed: {err_pub[:200]}')

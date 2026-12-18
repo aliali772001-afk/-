@@ -11,7 +11,9 @@
       "yt_shorts": true,
       "ig_user": "",
       "ig_posts": true,
-      "ig_stories": false
+      "ig_stories": false,
+      "tiktok_enabled": false,
+      "tiktok_user": ""
     },
     "علوم مي وو": {
       "enabled": true,
@@ -21,7 +23,9 @@
       "yt_shorts": true,
       "ig_user": "",
       "ig_posts": true,
-      "ig_stories": false
+      "ig_stories": false,
+      "tiktok_enabled": true,
+      "tiktok_user": "@mw_arabic"
     },
     "تريستن لي": {
       "enabled": true,
@@ -31,7 +35,9 @@
       "yt_shorts": true,
       "ig_user": "@tristynleeofficial",
       "ig_posts": true,
-      "ig_stories": true
+      "ig_stories": true,
+      "tiktok_enabled": false,
+      "tiktok_user": ""
     }
   }
 }
