@@ -492,20 +492,20 @@ def limit_tiktok_hashtags(text, max_tags=5):
 def publish_tiktok(video_path, title, description):
     if not (os.path.exists(TT_COOKIES) and os.path.getsize(TT_COOKIES) > 0):
         return False, 'missing_tt_cookies'
+    
     caption = (title or '').strip()
     extra = (description or '').strip()
     if extra and extra != caption:
-        caption = (caption + '\n' + extra).strip()
+        caption = f"{caption}\n\n{extra}".strip()
     caption = limit_tiktok_hashtags(caption, max_tags=5)[:2000]
+    
     try:
-        from tiktok_uploader.upload import TikTokUploader
-        uploader = TikTokUploader(cookies=TT_COOKIES, headless=True)
+        from tiktok_uploader.upload import TiktokUploader
+        uploader = TiktokUploader(cookies=TT_COOKIES, headless=True)
+        
         failed = uploader.upload_video(video_path, description=caption)
         if failed:
-            return False, f'tiktok_failed: {failed}'
-        return True, ''
-    except Exception as e:
-        return False, str(e)[:200]
+
 
 
 def main():
