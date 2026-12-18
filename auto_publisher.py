@@ -1,11 +1,11 @@
-import os, re, glob, time, json, shutil, smtplib, subprocess
+import os, glob, time, json, shutil, smtplib, subprocess, re
 from urllib.parse import urlparse
 from email.message import EmailMessage
 
 import requests
 import yt_dlp
 
-GRAPH = 'https://graph.facebook.com/v23.0'
+GRAPH = '[https://graph.facebook.com/v23.0](https://graph.facebook.com/v23.0)'
 TMP_DIR = '/tmp/fb_auto'
 TMP_VID = os.path.join(TMP_DIR, 'vid')
 TMP_IG = os.path.join(TMP_DIR, 'ig')
@@ -88,6 +88,20 @@ def make_caption_title(caption, fallback):
         return fallback, ''
     first_line = next((ln.strip() for ln in caption.splitlines() if ln.strip()), fallback)
     return first_line[:100], caption
+
+
+def limit_tiktok_hashtags(text, max_tags=5):
+    count = 0
+
+    def repl(match):
+        nonlocal count
+        count += 1
+        return match.group(0) if count <= max_tags else ''
+
+    cleaned = re.sub(r'#\S+', repl, text or '')
+    cleaned = re.sub(r'[ \t]{2,}', ' ', cleaned)
+    cleaned = re.sub(r'\n{3,}', '\n\n', cleaned)
+    return cleaned.strip()
 
 
 def send_email(enabled, subject, body):
@@ -180,9 +194,9 @@ def check_yt_channel(channel_url, include_shorts=False, limit=5):
                 if vid in seen_local:
                     continue
                 seen_local.add(vid)
-                vurl = e.get('url') or f'https://www.youtube.com/watch?v={vid}'
+                vurl = e.get('url') or f'[https://www.youtube.com/watch?v=](https://www.youtube.com/watch?v=){vid}'
                 if not vurl.startswith('http'):
-                    vurl = f'https://www.youtube.com/watch?v={vid}'
+                    vurl = f'[https://www.youtube.com/watch?v=](https://www.youtube.com/watch?v=){vid}'
                 found.append({'id': f'yt:{vid}', 'url': vurl, 'kind': 'youtube', 'title': e.get('title') or vid})
         except Exception as e:
             print(f'[WARN] YT check failed for {turl}: {e}')
@@ -227,7 +241,7 @@ def check_ig_account(username, want_posts=True, want_stories=False, limit=5):
                 if uid in seen_local:
                     continue
                 seen_local.add(uid)
-                surl = meta.get('post_url') or f'https://www.instagram.com/stories/{user}/{mid}/'
+                surl = meta.get('post_url') or f'[https://www.instagram.com/stories/](https://www.instagram.com/stories/){user}/{mid}/'
                 found.append({'id': uid, 'url': surl, 'kind': 'ig_story', 'title': f'ستوري {user}'})
             else:
                 sc = meta.get('post_shortcode') or meta.get('shortcode') or meta.get('post_id') or ''
@@ -237,14 +251,14 @@ def check_ig_account(username, want_posts=True, want_stories=False, limit=5):
                 if uid in seen_local:
                     continue
                 seen_local.add(uid)
-                purl = meta.get('post_url') or f'https://www.instagram.com/p/{sc}/'
+                purl = meta.get('post_url') or f'[https://www.instagram.com/p/](https://www.instagram.com/p/){sc}/'
                 found.append({'id': uid, 'url': purl, 'kind': classify_url(purl),
                               'title': (meta.get('description') or f'منشور {user}')[:60]})
 
     if want_posts:
-        dump(f'https://www.instagram.com/{user}/', 'ig_post', limit)
+        dump(f'[https://www.instagram.com/](https://www.instagram.com/){user}/', 'ig_post', limit)
     if want_stories:
-        dump(f'https://www.instagram.com/stories/{user}/', 'ig_story', 10)
+        dump(f'[https://www.instagram.com/stories/](https://www.instagram.com/stories/){user}/', 'ig_story', 10)
     return found
 
 
@@ -371,7 +385,7 @@ def publish_video(page_id, token, path, title, description, prepend_title=True):
     full_desc = ((title + '\n\n' + description).strip() if prepend_title else (description or title).strip())
     with open(path, 'rb') as f:
         res = requests.post(
-            f'https://graph-video.facebook.com/v23.0/{page_id}/videos',
+            f'[https://graph-video.facebook.com/v23.0/](https://graph-video.facebook.com/v23.0/){page_id}/videos',
             data={'access_token': token, 'title': title[:255], 'description': full_desc, 'published': 'true'},
             files={'source': f},
             timeout=3600,
@@ -379,7 +393,7 @@ def publish_video(page_id, token, path, title, description, prepend_title=True):
     if 'id' not in res:
         return False, None, str(res)
     vid = res['id']
-    link = f'https://www.facebook.com/{vid}'
+    link = f'[https://www.facebook.com/](https://www.facebook.com/){vid}'
     for _ in range(30):
         r = requests.get(f'{GRAPH}/{vid}', params={'fields': 'status', 'access_token': token}).json()
         phase = r.get('status', {}).get('video_status')
@@ -402,7 +416,7 @@ def publish_photos(page_id, token, photo_paths, caption):
             ).json()
         if 'id' not in res:
             return False, None, str(res)
-        return True, f"https://www.facebook.com/{res.get('post_id') or res['id']}", ''
+        return True, f"[https://www.facebook.com/](https://www.facebook.com/){res.get('post_id') or res['id']}", ''
 
     media_ids = []
     for p in photo_paths:
@@ -423,7 +437,7 @@ def publish_photos(page_id, token, photo_paths, caption):
     res = requests.post(f'{GRAPH}/{page_id}/feed', data=data, timeout=300).json()
     if 'id' not in res:
         return False, None, str(res)
-    return True, f"https://www.facebook.com/{res['id']}", ''
+    return True, f"[https://www.facebook.com/](https://www.facebook.com/){res['id']}", ''
 
 
 def publish_photo_story(page_id, token, photo_path):
@@ -443,7 +457,7 @@ def publish_photo_story(page_id, token, photo_path):
     ).json()
     if not (res.get('success') or 'post_id' in res or 'id' in res):
         return False, None, str(res)
-    return True, f'https://www.facebook.com/{page_id}', ''
+    return True, f'[https://www.facebook.com/](https://www.facebook.com/){page_id}', ''
 
 
 def publish_video_story(page_id, token, video_path):
@@ -472,40 +486,27 @@ def publish_video_story(page_id, token, video_path):
     ).json()
     if not (fin.get('success') or 'post_id' in fin or 'id' in fin):
         return False, None, str(fin)
-    return True, f'https://www.facebook.com/{page_id}', ''
+    return True, f'[https://www.facebook.com/](https://www.facebook.com/){page_id}', ''
 
 
-# ========== النشر على تيك توك (حد أقصى 5 هاشتاغات) ==========
-def limit_tiktok_hashtags(text, max_tags=5):
-    count = {'n': 0}
-
-    def repl(m):
-        count['n'] += 1
-        return m.group(0) if count['n'] <= max_tags else ''
-
-    cleaned = re.sub(r'#[^\s#]+', repl, text or '')
-    cleaned = re.sub(r'[ \t]{2,}', ' ', cleaned)
-    cleaned = re.sub(r'\n{3,}', '\n\n', cleaned).strip()
-    return cleaned
-
-
+# ========== النشر على تيك توك ==========
 def publish_tiktok(video_path, title, description):
     if not (os.path.exists(TT_COOKIES) and os.path.getsize(TT_COOKIES) > 0):
         return False, 'missing_tt_cookies'
-    
     caption = (title or '').strip()
     extra = (description or '').strip()
     if extra and extra != caption:
-        caption = f"{caption}\n\n{extra}".strip()
+        caption = (caption + '\n' + extra).strip()
     caption = limit_tiktok_hashtags(caption, max_tags=5)[:2000]
-    
     try:
-        from tiktok_uploader.upload import TiktokUploader
-        uploader = TiktokUploader(cookies=TT_COOKIES, headless=True)
-        
+        from tiktok_uploader.upload import TikTokUploader
+        uploader = TikTokUploader(cookies=TT_COOKIES, headless=True)
         failed = uploader.upload_video(video_path, description=caption)
         if failed:
-
+            return False, f'tiktok_failed: {failed}'
+        return True, ''
+    except Exception as e:
+        return False, str(e)[:200]
 
 
 def main():
