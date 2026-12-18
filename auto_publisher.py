@@ -5,7 +5,7 @@ from email.message import EmailMessage
 import requests
 import yt_dlp
 
-GRAPH = '[https://graph.facebook.com/v23.0](https://graph.facebook.com/v23.0)'
+GRAPH = 'https://graph.facebook.com/v23.0'
 TMP_DIR = '/tmp/fb_auto'
 TMP_VID = os.path.join(TMP_DIR, 'vid')
 TMP_IG = os.path.join(TMP_DIR, 'ig')
