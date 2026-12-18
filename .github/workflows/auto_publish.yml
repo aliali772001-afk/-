@@ -1,0 +1,61 @@
+name: Facebook Auto Publisher (24/7)
+
+on:
+  schedule:
+    # يفحص تلقائياً كل 15 دقيقة (يمكنك تعديلها إلى */10 أو */30)
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  check-and-publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install system & Python dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          pip install -q -U "yt-dlp[default]" gallery-dl requests
+
+      - name: Restore optional cookies from Secrets
+        env:
+          YT_COOKIES: ${{ secrets.YT_COOKIES }}
+          IG_COOKIES: ${{ secrets.IG_COOKIES }}
+        run: |
+          mkdir -p /tmp/fb_auto
+          if [ -n "$YT_COOKIES" ]; then printf '%s' "$YT_COOKIES" > /tmp/fb_auto/yt_cookies.txt; fi
+          if [ -n "$IG_COOKIES" ]; then printf '%s' "$IG_COOKIES" > /tmp/fb_auto/ig_cookies.txt; fi
+
+      - name: Run auto publisher
+        env:
+          FB_TOKEN_INTEND: ${{ secrets.FB_TOKEN_INTEND }}
+          FB_TOKEN_ULUM: ${{ secrets.FB_TOKEN_ULUM }}
+          FB_TOKEN_TRISTAN: ${{ secrets.FB_TOKEN_TRISTAN }}
+          EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
+          EMAIL_APP_PASSWORD: ${{ secrets.EMAIL_APP_PASSWORD }}
+          EMAIL_TO: ${{ secrets.EMAIL_TO }}
+        run: python3 auto_publisher.py
+
+      - name: Save updated seen.json
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git diff --quiet seen.json 2>/dev/null || [ -n "$(git status --porcelain seen.json)" ]; then
+            git add seen.json
+            git commit -m "chore: update seen posts"
+            git push
+          else
+            echo "No new seen.json changes."
+          fi

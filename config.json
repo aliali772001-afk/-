@@ -1,0 +1,37 @@
+{
+  "skip_old_first": true,
+  "email": true,
+  "max_check_per_source": 5,
+  "pages": {
+    "Intend / اينتند": {
+      "enabled": false,
+      "id": "918348774695300",
+      "token_env": "FB_TOKEN_INTEND",
+      "yt_channel": "",
+      "yt_shorts": false,
+      "ig_user": "",
+      "ig_posts": true,
+      "ig_stories": false
+    },
+    "علوم مي وو": {
+      "enabled": false,
+      "id": "111814660206571",
+      "token_env": "FB_TOKEN_ULUM",
+      "yt_channel": "",
+      "yt_shorts": false,
+      "ig_user": "",
+      "ig_posts": true,
+      "ig_stories": false
+    },
+    "تريستن لي": {
+      "enabled": false,
+      "id": "107500831552784",
+      "token_env": "FB_TOKEN_TRISTAN",
+      "yt_channel": "",
+      "yt_shorts": false,
+      "ig_user": "",
+      "ig_posts": true,
+      "ig_stories": false
+    }
+  }
+}
