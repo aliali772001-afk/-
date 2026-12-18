@@ -2,7 +2,6 @@ name: Facebook Auto Publisher (24/7)
 
 on:
   schedule:
-    # يفحص تلقائياً كل 15 دقيقة (يمكنك تعديلها إلى */10 أو */30)
     - cron: '*/15 * * * *'
   workflow_dispatch:
 
@@ -23,12 +22,12 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Set up Deno (JS runtime for yt-dlp)
+      - name: Set up Deno
         uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
 
-      - name: Install system & Python dependencies
+      - name: Install dependencies
         env:
           TT_COOKIES: ${{ secrets.TT_COOKIES }}
         run: |
@@ -38,23 +37,16 @@ jobs:
           if [ -n "$TT_COOKIES" ]; then
             pip install -q -U tiktok-uploader playwright
             python3 -m playwright install chromium || true
-            python3 -m playwright install-deps chromium || true
           fi
 
-      - name: Start YouTube PO Token server (bgutil)
+      - name: Start YouTube PO Token server
         run: |
           docker run --name bgutil-provider -d --init -p 127.0.0.1:4416:4416 brainicism/bgutil-ytdlp-pot-provider:2.0.2
-          echo "Waiting for bgutil server..."
-          for i in $(seq 1 15); do
-            if curl -sf [http://127.0.0.1:4416/ping](http://127.0.0.1:4416/ping) >/dev/null 2>&1; then
-              echo "bgutil PO Token server is ready."
-              break
-            fi
-            sleep 2
-          done
-          yt-dlp -v --simulate "[https://www.youtube.com/watch?v=jNQXAC9IVRw](https://www.youtube.com/watch?v=jNQXAC9IVRw)" 2>&1 | grep -iE "pot|bgutil|deno|runtime" || true
+          echo "Waiting for server..."
+          sleep 5
+          curl -s http://127.0.0.1:4416/ping || true
 
-      - name: Restore optional cookies from Secrets
+      - name: Restore optional cookies
         env:
           YT_COOKIES: ${{ secrets.YT_COOKIES }}
           IG_COOKIES: ${{ secrets.IG_COOKIES }}
