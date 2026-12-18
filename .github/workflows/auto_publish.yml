@@ -23,18 +23,36 @@ jobs:
         with:
           python-version: '3.11'
 
+      - name: Set up Deno (JS runtime for yt-dlp)
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
       - name: Install system & Python dependencies
         env:
           TT_COOKIES: ${{ secrets.TT_COOKIES }}
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg
-          pip install -q -U "yt-dlp[default]" gallery-dl requests
+          pip install -q -U "yt-dlp[default]" gallery-dl requests bgutil-ytdlp-pot-provider==2.0.2
           if [ -n "$TT_COOKIES" ]; then
             pip install -q -U tiktok-uploader playwright
             python3 -m playwright install chromium || true
             python3 -m playwright install-deps chromium || true
           fi
+
+      - name: Start YouTube PO Token server (bgutil)
+        run: |
+          docker run --name bgutil-provider -d --init -p 127.0.0.1:4416:4416 brainicism/bgutil-ytdlp-pot-provider:2.0.2
+          echo "Waiting for bgutil server..."
+          for i in $(seq 1 15); do
+            if curl -sf [http://127.0.0.1:4416/ping](http://127.0.0.1:4416/ping) >/dev/null 2>&1; then
+              echo "bgutil PO Token server is ready."
+              break
+            fi
+            sleep 2
+          done
+          yt-dlp -v --simulate "[https://www.youtube.com/watch?v=jNQXAC9IVRw](https://www.youtube.com/watch?v=jNQXAC9IVRw)" 2>&1 | grep -iE "pot|bgutil|deno|runtime" || true
 
       - name: Restore optional cookies from Secrets
         env:
@@ -56,6 +74,10 @@ jobs:
           EMAIL_APP_PASSWORD: ${{ secrets.EMAIL_APP_PASSWORD }}
           EMAIL_TO: ${{ secrets.EMAIL_TO }}
         run: python3 auto_publisher.py
+
+      - name: Stop PO Token server
+        if: always()
+        run: docker rm -f bgutil-provider || true
 
       - name: Save updated seen.json
         run: |
