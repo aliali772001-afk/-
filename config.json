@@ -4,34 +4,34 @@
   "max_check_per_source": 5,
   "pages": {
     "Intend / اينتند": {
-      "enabled": false,
+      "enabled": true,
       "id": "918348774695300",
       "token_env": "FB_TOKEN_INTEND",
-      "yt_channel": "",
-      "yt_shorts": false,
+      "yt_channel": "https://youtube.com/@interesting-1998",
+      "yt_shorts": true,
       "ig_user": "",
       "ig_posts": true,
       "ig_stories": false
     },
     "علوم مي وو": {
-      "enabled": false,
+      "enabled": true,
       "id": "111814660206571",
       "token_env": "FB_TOKEN_ULUM",
-      "yt_channel": "",
-      "yt_shorts": false,
+      "yt_channel": "https://youtube.com/@miwusciencearabic",
+      "yt_shorts": true,
       "ig_user": "",
       "ig_posts": true,
       "ig_stories": false
     },
     "تريستن لي": {
-      "enabled": false,
+      "enabled": true,
       "id": "107500831552784",
       "token_env": "FB_TOKEN_TRISTAN",
-      "yt_channel": "",
-      "yt_shorts": false,
-      "ig_user": "",
+      "yt_channel": "https://youtube.com/@tristynlee",
+      "yt_shorts": true,
+      "ig_user": "@tristynleeofficial",
       "ig_posts": true,
-      "ig_stories": false
+      "ig_stories": true
     }
   }
 }
