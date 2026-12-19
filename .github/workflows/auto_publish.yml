@@ -2,6 +2,7 @@ name: Facebook Auto Publisher (24/7)
 
 on:
   schedule:
+    # يفحص تلقائياً كل 15 دقيقة (يمكنك تعديلها إلى */10 أو */30)
     - cron: '*/15 * * * *'
   workflow_dispatch:
 
@@ -22,12 +23,12 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Set up Deno
+      - name: Set up Deno (JS runtime for yt-dlp)
         uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
 
-      - name: Install dependencies
+      - name: Install system & Python dependencies
         env:
           TT_COOKIES: ${{ secrets.TT_COOKIES }}
         run: |
@@ -37,16 +38,23 @@ jobs:
           if [ -n "$TT_COOKIES" ]; then
             pip install -q -U tiktok-uploader playwright
             python3 -m playwright install chromium || true
+            python3 -m playwright install-deps chromium || true
           fi
 
-      - name: Start YouTube PO Token server
+      - name: Start YouTube PO Token server (bgutil)
         run: |
           docker run --name bgutil-provider -d --init -p 127.0.0.1:4416:4416 brainicism/bgutil-ytdlp-pot-provider:2.0.2
-          echo "Waiting for server..."
-          sleep 5
-          curl -s http://127.0.0.1:4416/ping || true
+          echo "Waiting for bgutil server..."
+          for i in $(seq 1 15); do
+            if curl -sf [http://127.0.0.1:4416/ping](http://127.0.0.1:4416/ping) >/dev/null 2>&1; then
+              echo "bgutil PO Token server is ready."
+              break
+            fi
+            sleep 2
+          done
+          yt-dlp -v --simulate "[https://www.youtube.com/watch?v=jNQXAC9IVRw](https://www.youtube.com/watch?v=jNQXAC9IVRw)" 2>&1 | grep -iE "pot|bgutil|deno|runtime" || true
 
-      - name: Restore optional cookies
+      - name: Restore optional cookies from Secrets
         env:
           YT_COOKIES: ${{ secrets.YT_COOKIES }}
           IG_COOKIES: ${{ secrets.IG_COOKIES }}
@@ -62,6 +70,7 @@ jobs:
           FB_TOKEN_INTEND: ${{ secrets.FB_TOKEN_INTEND }}
           FB_TOKEN_ULUM: ${{ secrets.FB_TOKEN_ULUM }}
           FB_TOKEN_TRISTAN: ${{ secrets.FB_TOKEN_TRISTAN }}
+          POSTZEN_API_KEY: ${{ secrets.POSTZEN_API_KEY }}
           EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
           EMAIL_APP_PASSWORD: ${{ secrets.EMAIL_APP_PASSWORD }}
           EMAIL_TO: ${{ secrets.EMAIL_TO }}
