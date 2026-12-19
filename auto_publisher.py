@@ -633,7 +633,7 @@ def main():
             try:
                 if mtype == 'video':
                     ok_pub, link, err_pub = publish_tiktok_postzen(page_id, token, data['paths'][0], data['title'],
-                                                          data['description'], data.get('prepend_title', True))
+                                                          data['description'], )
                 elif mtype == 'photos':
                     ok_pub, link, err_pub = publish_photos(page_id, token, data['paths'], data['description'])
                 elif mtype == 'story_video':
