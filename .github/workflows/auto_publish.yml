@@ -2,7 +2,6 @@ name: Facebook Auto Publisher (24/7)
 
 on:
   schedule:
-    # يفحص تلقائياً كل 15 دقيقة (يمكنك تعديلها إلى */10 أو */30)
     - cron: '*/15 * * * *'
   workflow_dispatch:
 
