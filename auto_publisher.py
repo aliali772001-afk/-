@@ -5,9 +5,9 @@ from email.message import EmailMessage
 import requests
 import yt_dlp
 
-GRAPH = '[https://graph.facebook.com/v23.0](https://graph.facebook.com/v23.0)'
-GRAPH_VIDEO = '[https://graph-video.facebook.com/v23.0](https://graph-video.facebook.com/v23.0)'
-POSTZEN_API_URL = '[https://api.postzen.dev/v1](https://api.postzen.dev/v1)'
+GRAPH = 'https://graph.facebook.com/v23.0'
+GRAPH_VIDEO = 'https://graph-video.facebook.com/v23.0'
+POSTZEN_API_URL = 'https://api.postzen.dev/v1'
 POSTZEN_API_KEY = os.environ.get('POSTZEN_API_KEY', '').strip()
 DEFAULT_POSTZEN_TIKTOK_ID = 'j971rv7fd0pt6g10v6wjrfcs718mcmn1'
 
