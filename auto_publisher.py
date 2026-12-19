@@ -505,20 +505,73 @@ def publish_video_story(page_id, token, video_path):
 
 
 # ========== النشر على تيك توك ==========
-def publish_tiktok(video_path, title, description):
-    if not (os.path.exists(TT_COOKIES) and os.path.getsize(TT_COOKIES) > 0):
-        return False, 'missing_tt_cookies'
+POSTZEN_API_URL = 'https://api.postzen.dev/v1'
+POSTZEN_API_KEY = os.environ.get('POSTZEN_API_KEY', '').strip()
+POSTZEN_TIKTOK_ACCOUNT_ID = 'j971rv7fd0pt6g10v6wjrfcs718mcmn1'
+
+
+def publish_tiktok_postzen(video_path, title, description, privacy_level='publicToEveryone', is_draft=False):
+    if not POSTZEN_API_KEY:
+        return False, 'missing_postzen_api_key'
     caption = (title or '').strip()
     extra = (description or '').strip()
     if extra and extra != caption:
         caption = (caption + '\n' + extra).strip()
     caption = limit_tiktok_hashtags(caption, max_tags=5)[:2000]
+
+    headers = {
+        'Authorization': f'Bearer {POSTZEN_API_KEY}',
+        'Content-Type': 'application/json',
+    }
     try:
-        from tiktok_uploader.upload import TikTokUploader
-        uploader = TikTokUploader(cookies=TT_COOKIES, headless=True)
-        failed = uploader.upload_video(video_path, description=caption)
-        if failed:
-            return False, f'tiktok_failed: {failed}'
+        # 1) طلب رابط رفع مؤقت (presign)
+        fname = os.path.basename(video_path)
+        presign = safe_json(requests.post(
+            f'{POSTZEN_API_URL}/media/presign',
+            headers=headers,
+            json={'filename': fname, 'contentType': 'video/mp4'},
+            timeout=60,
+        ))
+        upload_url = presign.get('uploadUrl')
+        public_url = presign.get('publicUrl')
+        if not upload_url or not public_url:
+            return False, f'presign_failed: {str(presign)[:180]}'
+
+        # 2) رفع الفيديو مباشرة
+        with open(video_path, 'rb') as f:
+            put_res = requests.put(
+                upload_url,
+                headers={'Content-Type': 'video/mp4'},
+                data=f,
+                timeout=600,
+            )
+        if put_res.status_code not in (200, 201, 204):
+            return False, f'upload_failed: HTTP {put_res.status_code}'
+
+        # 3) إنشاء المنشور أو المسودة في تيك توك
+        payload = {
+            'content': caption,
+            'mediaItems': [{'url': public_url}],
+            'platforms': [{
+                'platform': 'tiktok',
+                'accountId': POSTZEN_TIKTOK_ACCOUNT_ID,
+                'settings': {'privacyLevel': privacy_level},
+            }],
+        }
+        if is_draft:
+            payload['isDraft'] = True
+        else:
+            payload['publishNow'] = True
+
+        post_res = safe_json(requests.post(
+            f'{POSTZEN_API_URL}/posts',
+            headers=headers,
+            json=payload,
+            timeout=120,
+        ))
+        post_obj = post_res.get('post') or post_res.get('existingPost')
+        if not post_obj:
+            return False, f'post_failed: {str(post_res)[:200]}'
         return True, ''
     except Exception as e:
         return False, str(e)[:200]
