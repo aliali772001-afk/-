@@ -1,12 +1,16 @@
-import os, glob, time, json, shutil, smtplib, subprocess, re
+import os, glob, time, json, shutil, smtplib, subprocess, re, hashlib
 from urllib.parse import urlparse
 from email.message import EmailMessage
 
 import requests
 import yt_dlp
 
-GRAPH = 'https://graph.facebook.com/v23.0'
-GRAPH_VIDEO = 'https://graph-video.facebook.com/v23.0'
+GRAPH = '[https://graph.facebook.com/v23.0](https://graph.facebook.com/v23.0)'
+GRAPH_VIDEO = '[https://graph-video.facebook.com/v23.0](https://graph-video.facebook.com/v23.0)'
+POSTZEN_API_URL = '[https://api.postzen.dev/v1](https://api.postzen.dev/v1)'
+POSTZEN_API_KEY = os.environ.get('POSTZEN_API_KEY', '').strip()
+DEFAULT_POSTZEN_TIKTOK_ID = 'j971rv7fd0pt6g10v6wjrfcs718mcmn1'
+
 TMP_DIR = '/tmp/fb_auto'
 TMP_VID = os.path.join(TMP_DIR, 'vid')
 TMP_IG = os.path.join(TMP_DIR, 'ig')
@@ -295,9 +299,13 @@ def download_yt(url):
             if vids:
                 out_mp4 = os.path.join(TMP_VID, 'final.mp4')
                 convert_video(vids[0], out_mp4)
-                return True, '', {'media_type': 'video', 'paths': [out_mp4],
-                                  'title': info.get('title') or '', 'description': info.get('description') or '',
-                                  'prepend_title': True}
+                return True, '', {
+                    'media_type': 'video',
+                    'paths': [out_mp4],
+                    'title': info.get('title') or '',
+                    'description': info.get('description') or '',
+                    'prepend_title': True,
+                }
         except Exception as e:
             print(f'     [WARN] YT attempt ({clients or "default"}) failed: {str(e)[:200]}')
             clean_dir(TMP_VID)
@@ -328,8 +336,13 @@ def download_ig(url, kind):
                 convert_video(vids[0], out_mp4)
                 title, desc = make_caption_title(info.get('description') or info.get('title'), 'ريلز إنستغرام')
                 mtype = 'story_video' if kind == 'ig_story' else 'video'
-                return True, '', {'media_type': mtype, 'paths': [out_mp4],
-                                  'title': title, 'description': desc, 'prepend_title': False}
+                return True, '', {
+                    'media_type': mtype,
+                    'paths': [out_mp4],
+                    'title': title,
+                    'description': desc,
+                    'prepend_title': False,
+                }
         except Exception as e:
             print(f'     [WARN] IG yt-dlp failed: {str(e)[:200]}')
             clean_dir(TMP_VID)
@@ -362,9 +375,10 @@ def download_ig(url, kind):
     files.sort()
     if not files:
         if kind == 'ig_story':
-            return try_ytdlp()
-        err = (res.stderr or res.stdout or '').strip().splitlines()
-        return False, (err[-1][:120] if err else 'no_media_found'), None
+            ok, err, data = try_ytdlp()
+            return ok, err, data
+        err_lines = (res.stderr or res.stdout or '').strip().splitlines()
+        return False, (err_lines[-1][:120] if err_lines else 'no_media_found'), None
 
     photos, videos = [], []
     for k, fp in enumerate(files, 1):
@@ -382,12 +396,29 @@ def download_ig(url, kind):
     fallback = 'ستوري إنستغرام' if kind == 'ig_story' else ('ريلز إنستغرام' if kind == 'ig_reel' else 'منشور إنستغرام')
     title, desc = make_caption_title(caption, fallback)
     if kind == 'ig_story':
-        return True, '', {'media_type': 'story', 'story_items': [('photo', p) for p in photos] + [('video', v) for v in videos],
-                          'title': title, 'description': desc, 'prepend_title': False}
+        return True, '', {
+            'media_type': 'story',
+            'story_items': [('photo', p) for p in photos] + [('video', v) for v in videos],
+            'title': title,
+            'description': desc,
+            'prepend_title': False,
+        }
     if videos and not photos:
-        return True, '', {'media_type': 'video', 'paths': videos, 'title': title, 'description': desc, 'prepend_title': False}
-    return True, '', {'media_type': 'photos', 'paths': photos, 'extra_videos': videos,
-                      'title': title, 'description': desc, 'prepend_title': False}
+        return True, '', {
+            'media_type': 'video',
+            'paths': videos,
+            'title': title,
+            'description': desc,
+            'prepend_title': False,
+        }
+    return True, '', {
+        'media_type': 'photos',
+        'paths': photos,
+        'extra_videos': videos,
+        'title': title,
+        'description': desc,
+        'prepend_title': False,
+    }
 
 
 # ========== النشر على فيسبوك ==========
@@ -504,13 +535,8 @@ def publish_video_story(page_id, token, video_path):
     return True, f'[https://www.facebook.com/](https://www.facebook.com/){page_id}', ''
 
 
-# ========== النشر على تيك توك ==========
-POSTZEN_API_URL = 'https://api.postzen.dev/v1'
-POSTZEN_API_KEY = os.environ.get('POSTZEN_API_KEY', '').strip()
-POSTZEN_TIKTOK_ACCOUNT_ID = 'j971rv7fd0pt6g10v6wjrfcs718mcmn1'
-
-
-def publish_tiktok_postzen(video_path, title, description, privacy_level='publicToEveryone', is_draft=False):
+# ========== النشر على تيك توك (PostZen أولاً، ثم الكوكيز كبديل) ==========
+def publish_tiktok_postzen(video_path, title, description, account_id, item_id=''):
     if not POSTZEN_API_KEY:
         return False, 'missing_postzen_api_key'
     caption = (title or '').strip()
@@ -519,12 +545,13 @@ def publish_tiktok_postzen(video_path, title, description, privacy_level='public
         caption = (caption + '\n' + extra).strip()
     caption = limit_tiktok_hashtags(caption, max_tags=5)[:2000]
 
+    req_id = hashlib.sha256(f'tiktok:{account_id}:{item_id or title}'.encode('utf-8')).hexdigest()[:32]
     headers = {
         'Authorization': f'Bearer {POSTZEN_API_KEY}',
         'Content-Type': 'application/json',
+        'x-request-id': req_id,
     }
     try:
-        # 1) طلب رابط رفع مؤقت (presign)
         fname = os.path.basename(video_path)
         presign = safe_json(requests.post(
             f'{POSTZEN_API_URL}/media/presign',
@@ -537,7 +564,6 @@ def publish_tiktok_postzen(video_path, title, description, privacy_level='public
         if not upload_url or not public_url:
             return False, f'presign_failed: {str(presign)[:180]}'
 
-        # 2) رفع الفيديو مباشرة
         with open(video_path, 'rb') as f:
             put_res = requests.put(
                 upload_url,
@@ -548,21 +574,16 @@ def publish_tiktok_postzen(video_path, title, description, privacy_level='public
         if put_res.status_code not in (200, 201, 204):
             return False, f'upload_failed: HTTP {put_res.status_code}'
 
-        # 3) إنشاء المنشور أو المسودة في تيك توك
         payload = {
             'content': caption,
             'mediaItems': [{'url': public_url}],
+            'publishNow': True,
             'platforms': [{
                 'platform': 'tiktok',
-                'accountId': POSTZEN_TIKTOK_ACCOUNT_ID,
-                'settings': {'privacyLevel': privacy_level},
+                'accountId': account_id,
+                'settings': {'privacyLevel': 'publicToEveryone'},
             }],
         }
-        if is_draft:
-            payload['isDraft'] = True
-        else:
-            payload['publishNow'] = True
-
         post_res = safe_json(requests.post(
             f'{POSTZEN_API_URL}/posts',
             headers=headers,
@@ -575,6 +596,32 @@ def publish_tiktok_postzen(video_path, title, description, privacy_level='public
         return True, ''
     except Exception as e:
         return False, str(e)[:200]
+
+
+def publish_tiktok_cookies(video_path, title, description):
+    if not (os.path.exists(TT_COOKIES) and os.path.getsize(TT_COOKIES) > 0):
+        return False, 'missing_tt_cookies'
+    caption = (title or '').strip()
+    extra = (description or '').strip()
+    if extra and extra != caption:
+        caption = (caption + '\n' + extra).strip()
+    caption = limit_tiktok_hashtags(caption, max_tags=5)[:2000]
+    try:
+        from tiktok_uploader.upload import TikTokUploader
+        uploader = TikTokUploader(cookies=TT_COOKIES, headless=True)
+        failed = uploader.upload_video(video_path, description=caption)
+        if failed:
+            return False, f'tiktok_failed: {failed}'
+        return True, ''
+    except Exception as e:
+        return False, str(e)[:200]
+
+
+def publish_tiktok(video_path, title, description, pcfg, item_id=''):
+    if POSTZEN_API_KEY:
+        account_id = str(pcfg.get('postzen_tiktok_id') or DEFAULT_POSTZEN_TIKTOK_ID).strip()
+        return publish_tiktok_postzen(video_path, title, description, account_id, item_id=item_id)
+    return publish_tiktok_cookies(video_path, title, description)
 
 
 def main():
@@ -632,8 +679,8 @@ def main():
             ok_pub, link, err_pub = False, None, ''
             try:
                 if mtype == 'video':
-                    ok_pub, link, err_pub = publish_tiktok_postzen(page_id, token, data['paths'][0], data['title'],
-                                                          data['description'], )
+                    ok_pub, link, err_pub = publish_video(page_id, token, data['paths'][0], data['title'],
+                                                          data['description'], data.get('prepend_title', True))
                 elif mtype == 'photos':
                     ok_pub, link, err_pub = publish_photos(page_id, token, data['paths'], data['description'])
                 elif mtype == 'story_video':
@@ -654,11 +701,12 @@ def main():
             tt_note = ''
             if ok_pub and pcfg.get('tiktok_enabled') and mtype == 'video' and data.get('paths'):
                 tt_user = pcfg.get('tiktok_user') or ''
-                print(f'     -> Uploading to TikTok {tt_user}...')
-                ok_tt, err_tt = publish_tiktok(data['paths'][0], data['title'], data['description'])
+                via = 'PostZen' if POSTZEN_API_KEY else 'Cookies'
+                print(f'     -> Uploading to TikTok {tt_user} via {via}...')
+                ok_tt, err_tt = publish_tiktok(data['paths'][0], data['title'], data['description'], pcfg, item_id=item['id'])
                 if ok_tt:
-                    print(f'     [OK] TikTok published ({tt_user})')
-                    tt_note = f'\n\nتيك توك ({tt_user}): تم النشر ✅'
+                    print(f'     [OK] TikTok published ({tt_user}) via {via}')
+                    tt_note = f'\n\nتيك توك ({tt_user}): تم النشر ✅ ({via})'
                 else:
                     print(f'     [WARN] TikTok failed ({tt_user}): {err_tt}')
                     tt_note = f'\n\nتيك توك ({tt_user}): فشل النشر ⚠️ ({err_tt})'
