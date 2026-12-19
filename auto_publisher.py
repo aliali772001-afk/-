@@ -278,8 +278,9 @@ def check_ig_account(username, want_posts=True, want_stories=False, limit=5):
                               'title': (meta.get('description') or f'منشور {user}')[:60]})
         added = len(found) - before
         print(f'[INFO] IG {default_kind} ({target_url}): parsed {len(data)} entries, {added} unique item(s).')
-        if err and added == 0:
-            print(f'[WARN] IG stderr ({target_url}): {err[:250]}')
+        if added == 0 and data:
+            print(f'[WARN] IG sample ({target_url}): {str(data[0])[:260]}')
+
 
     if want_posts:
         dump(f'https://www.instagram.com/{user}/', 'ig_post', limit)
