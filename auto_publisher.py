@@ -5,11 +5,12 @@ from email.message import EmailMessage
 import requests
 import yt_dlp
 
-GRAPH = '[https://graph.facebook.com/v23.0](https://graph.facebook.com/v23.0)'
-GRAPH_VIDEO = '[https://graph-video.facebook.com/v23.0](https://graph-video.facebook.com/v23.0)'
-POSTZEN_API_URL = '[https://api.postzen.dev/v1](https://api.postzen.dev/v1)'
+GRAPH = 'https' + '://graph.facebook.com/v23.0'
+GRAPH_VIDEO = 'https' + '://graph-video.facebook.com/v23.0'
+POSTZEN_API_URL = 'https' + '://api.postzen.dev/v1'
 POSTZEN_API_KEY = os.environ.get('POSTZEN_API_KEY', '').strip()
 DEFAULT_POSTZEN_TIKTOK_ID = 'j971rv7fd0pt6g10v6wjrfcs718mcmn1'
+
 
 TMP_DIR = '/tmp/fb_auto'
 TMP_VID = os.path.join(TMP_DIR, 'vid')
@@ -291,12 +292,14 @@ def check_ig_account(username, want_posts=True, want_stories=False, limit=5):
         if err and added == 0:
             print(f'[WARN] IG stderr ({target_url}): {err[:250]}')
 
+    ig_base = 'https' + '://www.instagram.com'
     if want_posts:
-        dump(f'[https://www.instagram.com/](https://www.instagram.com/){user}/posts/', 'ig_post', limit)
-        dump(f'[https://www.instagram.com/](https://www.instagram.com/){user}/reels/', 'ig_reel', limit)
+        dump(f'{ig_base}/{user}/posts/', 'ig_post', limit)
+        dump(f'{ig_base}/{user}/reels/', 'ig_reel', limit)
     if want_stories:
-        dump(f'[https://www.instagram.com/stories/](https://www.instagram.com/stories/){user}/', 'ig_story', 10)
+        dump(f'{ig_base}/stories/{user}/', 'ig_story', 10)
     return found
+
 
 
 # ========== التنزيل ==========
