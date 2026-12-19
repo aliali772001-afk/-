@@ -632,7 +632,7 @@ def main():
             ok_pub, link, err_pub = False, None, ''
             try:
                 if mtype == 'video':
-                    ok_pub, link, err_pub = publish_video(page_id, token, data['paths'][0], data['title'],
+                    ok_pub, link, err_pub = publish_post_from_video(page_id, token, data['paths'][0], data['title'],
                                                           data['description'], data.get('prepend_title', True))
                 elif mtype == 'photos':
                     ok_pub, link, err_pub = publish_photos(page_id, token, data['paths'], data['description'])
