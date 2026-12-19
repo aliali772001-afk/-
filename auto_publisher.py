@@ -5,9 +5,9 @@ from email.message import EmailMessage
 import requests
 import yt_dlp
 
-GRAPH = 'https://graph.facebook.com/v23.0'
-GRAPH_VIDEO = 'https://graph-video.facebook.com/v23.0'
-POSTZEN_API_URL = 'https://api.postzen.dev/v1'
+GRAPH = '[https://graph.facebook.com/v23.0](https://graph.facebook.com/v23.0)'
+GRAPH_VIDEO = '[https://graph-video.facebook.com/v23.0](https://graph-video.facebook.com/v23.0)'
+POSTZEN_API_URL = '[https://api.postzen.dev/v1](https://api.postzen.dev/v1)'
 POSTZEN_API_KEY = os.environ.get('POSTZEN_API_KEY', '').strip()
 DEFAULT_POSTZEN_TIKTOK_ID = 'j971rv7fd0pt6g10v6wjrfcs718mcmn1'
 
@@ -178,13 +178,20 @@ def ensure_jpg(src, out_path):
 
 
 # ========== فحص المصادر ==========
-def check_yt_channel(channel_url, include_shorts=False, limit=5):
+def check_yt_channel(channel_url, include_shorts=True, shorts_only=True, limit=5):
     base = channel_url.strip().rstrip('/')
     if not base:
         return []
-    targets = [base if any(base.endswith(s) for s in ('/videos', '/shorts', '/streams')) else base + '/videos']
-    if include_shorts and '/shorts' not in targets[0]:
-        targets.append(base + '/shorts')
+    for suffix in ('/videos', '/shorts', '/streams'):
+        if base.endswith(suffix):
+            base = base[:-len(suffix)]
+            break
+    if shorts_only:
+        targets = [base + '/shorts']
+    else:
+        targets = [base + '/videos']
+        if include_shorts:
+            targets.append(base + '/shorts')
     found, seen_local = [], set()
     opts = {
         'extract_flat': True,
@@ -206,9 +213,10 @@ def check_yt_channel(channel_url, include_shorts=False, limit=5):
                 if vid in seen_local:
                     continue
                 seen_local.add(vid)
-                vurl = e.get('url') or f'[https://www.youtube.com/watch?v=](https://www.youtube.com/watch?v=){vid}'
+                is_shorts_tab = turl.endswith('/shorts')
+                vurl = e.get('url') or (f'[https://www.youtube.com/shorts/](https://www.youtube.com/shorts/){vid}' if is_shorts_tab else f'[https://www.youtube.com/watch?v=](https://www.youtube.com/watch?v=){vid}')
                 if not vurl.startswith('http'):
-                    vurl = f'[https://www.youtube.com/watch?v=](https://www.youtube.com/watch?v=){vid}'
+                    vurl = f'[https://www.youtube.com/shorts/](https://www.youtube.com/shorts/){vid}' if is_shorts_tab else f'[https://www.youtube.com/watch?v=](https://www.youtube.com/watch?v=){vid}'
                 found.append({'id': f'yt:{vid}', 'url': vurl, 'kind': 'youtube', 'title': e.get('title') or vid})
         except Exception as e:
             print(f'[WARN] YT check failed for {turl}: {e}')
@@ -262,7 +270,7 @@ def check_ig_account(username, want_posts=True, want_stories=False, limit=5):
                 if uid in seen_local:
                     continue
                 seen_local.add(uid)
-                surl = meta.get('post_url') or f'https://www.instagram.com/stories/{user}/{mid}/'
+                surl = meta.get('post_url') or f'[https://www.instagram.com/stories/](https://www.instagram.com/stories/){user}/{mid}/'
                 found.append({'id': uid, 'url': surl, 'kind': 'ig_story', 'title': f'ستوري {user}'})
             else:
                 sc = meta.get('post_shortcode') or meta.get('shortcode') or meta.get('post_id') or ''
@@ -272,7 +280,7 @@ def check_ig_account(username, want_posts=True, want_stories=False, limit=5):
                 if uid in seen_local:
                     continue
                 seen_local.add(uid)
-                purl = meta.get('post_url') or f'https://www.instagram.com/p/{sc}/'
+                purl = meta.get('post_url') or f'[https://www.instagram.com/p/](https://www.instagram.com/p/){sc}/'
                 kind = 'ig_reel' if default_kind == 'ig_reel' else classify_url(purl)
                 found.append({'id': uid, 'url': purl, 'kind': kind,
                               'title': (meta.get('description') or f'منشور {user}')[:60]})
@@ -280,19 +288,19 @@ def check_ig_account(username, want_posts=True, want_stories=False, limit=5):
         print(f'[INFO] IG {default_kind} ({target_url}): parsed {len(data)} entries, {added} unique item(s).')
         if added == 0 and data:
             print(f'[WARN] IG sample ({target_url}): {str(data[0])[:260]}')
-
+        if err and added == 0:
+            print(f'[WARN] IG stderr ({target_url}): {err[:250]}')
 
     if want_posts:
-        dump(f'https://www.instagram.com/{user}/', 'ig_post', limit)
-        dump(f'https://www.instagram.com/{user}/reels/', 'ig_reel', limit)
+        dump(f'[https://www.instagram.com/](https://www.instagram.com/){user}/posts/', 'ig_post', limit)
+        dump(f'[https://www.instagram.com/](https://www.instagram.com/){user}/reels/', 'ig_reel', limit)
     if want_stories:
-        dump(f'https://www.instagram.com/stories/{user}/', 'ig_story', 10)
+        dump(f'[https://www.instagram.com/stories/](https://www.instagram.com/stories/){user}/', 'ig_story', 10)
     return found
 
 
-
 # ========== التنزيل ==========
-def download_yt(url):
+def download_yt(url, shorts_only=True):
     clean_dir(TMP_VID)
     for clients in (None, ['mweb'], ['tv'], ['web_safari'], ['android_vr']):
         opts = {
@@ -311,6 +319,12 @@ def download_yt(url):
                 info = ydl.extract_info(url, download=False)
                 if info.get('is_live') or info.get('live_status') in ('is_live', 'is_upcoming'):
                     return False, 'live', None
+                if shorts_only:
+                    dur = info.get('duration') or 0
+                    w = info.get('width') or 0
+                    h = info.get('height') or 0
+                    if '/shorts/' not in url and (dur > 185 or (w and h and w > h)):
+                        return False, 'not_a_short', None
                 ydl.download([url])
             vids = glob.glob(os.path.join(TMP_VID, 'video.*'))
             if vids:
@@ -442,20 +456,65 @@ def download_ig(url, kind):
 def publish_video(page_id, token, path, title, description, prepend_title=True):
     if not os.path.exists(path):
         return False, None, f'file_not_found: {path}'
-    size_mb = os.path.getsize(path) / (1024 * 1024)
-    print(f'     -> Uploading video to Facebook ({size_mb:.1f} MB)...')
+    file_size = os.path.getsize(path)
+    size_mb = file_size / (1024 * 1024)
+    print(f'     -> Uploading video to Facebook ({size_mb:.1f} MB, chunked)...')
     full_desc = ((title + '\n\n' + description).strip() if prepend_title else (description or title).strip())
+    endpoint = f'{GRAPH_VIDEO}/{page_id}/videos'
+
+    # 1) Start upload session
+    start_res = safe_json(requests.post(
+        endpoint,
+        data={'access_token': token, 'upload_phase': 'start', 'file_size': str(file_size)},
+        timeout=120,
+    ))
+    session_id = start_res.get('upload_session_id')
+    vid = start_res.get('video_id')
+    if not session_id or not vid:
+        return False, None, f'chunk_start_failed: {start_res}'
+
+    # 2) Transfer in chunks
+    start_off = int(start_res.get('start_offset', 0))
+    end_off = int(start_res.get('end_offset', min(file_size, 8 * 1024 * 1024)))
     with open(path, 'rb') as f:
-        resp = requests.post(
-            f'{GRAPH_VIDEO}/{page_id}/videos',
-            data={'access_token': token, 'title': title[:255], 'description': full_desc, 'published': 'true'},
-            files={'source': f},
-            timeout=3600,
-        )
-    res = safe_json(resp)
-    if 'id' not in res:
-        return False, None, str(res)
-    vid = res['id']
+        while start_off < file_size:
+            f.seek(start_off)
+            chunk = f.read(max(1, end_off - start_off))
+            tr = safe_json(requests.post(
+                endpoint,
+                data={
+                    'access_token': token,
+                    'upload_phase': 'transfer',
+                    'upload_session_id': session_id,
+                    'start_offset': str(start_off),
+                },
+                files={'video_file_chunk': ('chunk.mp4', chunk, 'application/octet-stream')},
+                timeout=300,
+            ))
+            if 'start_offset' not in tr or 'end_offset' not in tr:
+                return False, None, f'chunk_transfer_failed: {tr}'
+            new_start = int(tr['start_offset'])
+            new_end = int(tr['end_offset'])
+            if new_start == start_off and new_end == end_off:
+                break
+            start_off, end_off = new_start, new_end
+
+    # 3) Finish & publish
+    fin = safe_json(requests.post(
+        endpoint,
+        data={
+            'access_token': token,
+            'upload_phase': 'finish',
+            'upload_session_id': session_id,
+            'title': title[:255],
+            'description': full_desc,
+            'published': 'true',
+        },
+        timeout=300,
+    ))
+    if not (fin.get('success') or 'id' in fin):
+        return False, None, f'chunk_finish_failed: {fin}'
+
     link = f'[https://www.facebook.com/](https://www.facebook.com/){vid}'
     for _ in range(30):
         r = safe_json(requests.get(f'{GRAPH}/{vid}', params={'fields': 'status', 'access_token': token}, timeout=60))
@@ -666,13 +725,23 @@ def main():
 
         page_seen = set(seen.get(page_name, []))
         is_first = page_name not in seen
+        shorts_only = bool(pcfg.get('yt_shorts_only', True))
 
         candidates = []
         if yt_url:
-            candidates.extend(check_yt_channel(yt_url, include_shorts=bool(pcfg.get('yt_shorts', False)), limit=max_check))
+            candidates.extend(check_yt_channel(
+                yt_url,
+                include_shorts=bool(pcfg.get('yt_shorts', True)),
+                shorts_only=shorts_only,
+                limit=max_check,
+            ))
         if ig_user:
-            candidates.extend(check_ig_account(ig_user, want_posts=bool(pcfg.get('ig_posts', True)),
-                                               want_stories=bool(pcfg.get('ig_stories', False)), limit=max_check))
+            candidates.extend(check_ig_account(
+                ig_user,
+                want_posts=bool(pcfg.get('ig_posts', True)),
+                want_stories=bool(pcfg.get('ig_stories', False)),
+                limit=max_check,
+            ))
 
         if is_first and skip_old:
             for c in candidates:
@@ -687,7 +756,11 @@ def main():
 
         for item in reversed(new_items):
             print(f"  -> Processing {item['kind']}: {item['url']}")
-            ok_dl, err_dl, data = download_yt(item['url']) if item['kind'] == 'youtube' else download_ig(item['url'], item['kind'])
+            ok_dl, err_dl, data = (
+                download_yt(item['url'], shorts_only=shorts_only)
+                if item['kind'] == 'youtube'
+                else download_ig(item['url'], item['kind'])
+            )
             if not ok_dl:
                 print(f'     [ERR] Download failed: {err_dl}')
                 continue
@@ -696,8 +769,10 @@ def main():
             ok_pub, link, err_pub = False, None, ''
             try:
                 if mtype == 'video':
-                    ok_pub, link, err_pub = publish_video(page_id, token, data['paths'][0], data['title'],
-                                                          data['description'], data.get('prepend_title', True))
+                    ok_pub, link, err_pub = publish_video(
+                        page_id, token, data['paths'][0], data['title'],
+                        data['description'], data.get('prepend_title', True)
+                    )
                 elif mtype == 'photos':
                     ok_pub, link, err_pub = publish_photos(page_id, token, data['paths'], data['description'])
                 elif mtype == 'story_video':
@@ -705,7 +780,11 @@ def main():
                 elif mtype == 'story':
                     s_ok = 0
                     for skind, spath in data['story_items']:
-                        ok1, link1, err1 = publish_photo_story(page_id, token, spath) if skind == 'photo' else publish_video_story(page_id, token, spath)
+                        ok1, link1, err1 = (
+                            publish_photo_story(page_id, token, spath)
+                            if skind == 'photo'
+                            else publish_video_story(page_id, token, spath)
+                        )
                         if ok1:
                             s_ok += 1
                             link = link1
