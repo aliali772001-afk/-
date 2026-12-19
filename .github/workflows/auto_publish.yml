@@ -41,17 +41,12 @@ jobs:
           fi
 
       - name: Start YouTube PO Token server (bgutil)
+        shell: bash
         run: |
           docker run --name bgutil-provider -d --init -p 127.0.0.1:4416:4416 brainicism/bgutil-ytdlp-pot-provider:2.0.2
           echo "Waiting for bgutil server..."
-          for i in $(seq 1 15); do
-            if curl -sf [http://127.0.0.1:4416/ping](http://127.0.0.1:4416/ping) >/dev/null 2>&1; then
-              echo "bgutil PO Token server is ready."
-              break
-            fi
-            sleep 2
-          done
-          yt-dlp -v --simulate "[https://www.youtube.com/watch?v=jNQXAC9IVRw](https://www.youtube.com/watch?v=jNQXAC9IVRw)" 2>&1 | grep -iE "pot|bgutil|deno|runtime" || true
+          sleep 5
+          curl -sf http://127.0.0.1:4416/ping && echo "bgutil PO Token server is ready." || echo "bgutil ping did not respond yet"
 
       - name: Restore optional cookies from Secrets
         env:
