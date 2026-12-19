@@ -221,6 +221,10 @@ def check_ig_account(username, want_posts=True, want_stories=False, limit=5):
         return []
     found, seen_local = [], set()
     cf = get_ig_cookie()
+    if cf:
+        print(f'[INFO] IG cookie loaded for {user}: {os.path.getsize(cf)} bytes ({os.path.basename(cf)})')
+    else:
+        print(f'[WARN] IG cookie MISSING for {user}! Stories and most IG requests will fail.')
 
     def dump(target_url, default_kind, max_items):
         cmd = ['gallery-dl', '-j', '--range', f'1-{max_items}']
@@ -230,17 +234,22 @@ def check_ig_account(username, want_posts=True, want_stories=False, limit=5):
         try:
             res = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
         except Exception as e:
-            print(f'[WARN] IG check timeout ({user}): {e}')
+            print(f'[WARN] IG check timeout ({target_url}): {e}')
             return
         raw = (res.stdout or '').strip()
+        err = (res.stderr or '').strip()
         if not raw:
+            print(f'[WARN] IG empty output ({target_url}) rc={res.returncode} stderr={err[:250]}')
             return
         try:
             data = json.loads(raw)
-        except Exception:
+        except Exception as e:
+            print(f'[WARN] IG JSON parse error ({target_url}): {e} | head={raw[:180]}')
             return
         if not isinstance(data, list):
+            print(f'[WARN] IG unexpected JSON type ({target_url}): {type(data).__name__}')
             return
+        before = len(found)
         for entry in data:
             if not isinstance(entry, list) or len(entry) < 2:
                 continue
@@ -253,7 +262,7 @@ def check_ig_account(username, want_posts=True, want_stories=False, limit=5):
                 if uid in seen_local:
                     continue
                 seen_local.add(uid)
-                surl = meta.get('post_url') or f'[https://www.instagram.com/stories/](https://www.instagram.com/stories/){user}/{mid}/'
+                surl = meta.get('post_url') or f'https://www.instagram.com/stories/{user}/{mid}/'
                 found.append({'id': uid, 'url': surl, 'kind': 'ig_story', 'title': f'ستوري {user}'})
             else:
                 sc = meta.get('post_shortcode') or meta.get('shortcode') or meta.get('post_id') or ''
@@ -263,15 +272,22 @@ def check_ig_account(username, want_posts=True, want_stories=False, limit=5):
                 if uid in seen_local:
                     continue
                 seen_local.add(uid)
-                purl = meta.get('post_url') or f'[https://www.instagram.com/p/](https://www.instagram.com/p/){sc}/'
-                found.append({'id': uid, 'url': purl, 'kind': classify_url(purl),
+                purl = meta.get('post_url') or f'https://www.instagram.com/p/{sc}/'
+                kind = 'ig_reel' if default_kind == 'ig_reel' else classify_url(purl)
+                found.append({'id': uid, 'url': purl, 'kind': kind,
                               'title': (meta.get('description') or f'منشور {user}')[:60]})
+        added = len(found) - before
+        print(f'[INFO] IG {default_kind} ({target_url}): parsed {len(data)} entries, {added} unique item(s).')
+        if err and added == 0:
+            print(f'[WARN] IG stderr ({target_url}): {err[:250]}')
 
     if want_posts:
-        dump(f'[https://www.instagram.com/](https://www.instagram.com/){user}/', 'ig_post', limit)
+        dump(f'https://www.instagram.com/{user}/', 'ig_post', limit)
+        dump(f'https://www.instagram.com/{user}/reels/', 'ig_reel', limit)
     if want_stories:
-        dump(f'[https://www.instagram.com/stories/](https://www.instagram.com/stories/){user}/', 'ig_story', 10)
+        dump(f'https://www.instagram.com/stories/{user}/', 'ig_story', 10)
     return found
+
 
 
 # ========== التنزيل ==========
