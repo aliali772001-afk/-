@@ -2,6 +2,7 @@ name: Facebook Auto Publisher (24/7)
 
 on:
   schedule:
+    # يفحص تلقائياً كل 15 دقيقة (يوتيوب مجاني بالكامل، وإنستقرام يُفحص داخلياً كل ساعتين/3 ساعات لحفظ رصيد Apify)
     - cron: '*/15 * * * *'
   workflow_dispatch:
 
@@ -33,7 +34,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq ffmpeg
-          pip install -q -U "yt-dlp[default]" gallery-dl requests bgutil-ytdlp-pot-provider==2.0.2
+          pip install -q -U "yt-dlp[default]" requests bgutil-ytdlp-pot-provider==2.0.2
           if [ -n "$TT_COOKIES" ]; then
             pip install -q -U tiktok-uploader playwright
             python3 -m playwright install chromium || true
@@ -46,17 +47,16 @@ jobs:
           docker run --name bgutil-provider -d --init -p 127.0.0.1:4416:4416 brainicism/bgutil-ytdlp-pot-provider:2.0.2
           echo "Waiting for bgutil server..."
           sleep 5
-          curl -sf http://127.0.0.1:4416/ping && echo "bgutil PO Token server is ready." || echo "bgutil ping did not respond yet"
+          curl -sf http://127.0.0.1:4416/ping || true
+          echo "bgutil PO Token server is ready."
 
       - name: Restore optional cookies from Secrets
         env:
           YT_COOKIES: ${{ secrets.YT_COOKIES }}
-          IG_COOKIES: ${{ secrets.IG_COOKIES }}
           TT_COOKIES: ${{ secrets.TT_COOKIES }}
         run: |
           mkdir -p /tmp/fb_auto
           if [ -n "$YT_COOKIES" ]; then printf '%s' "$YT_COOKIES" > /tmp/fb_auto/yt_cookies.txt; fi
-          if [ -n "$IG_COOKIES" ]; then printf '%s' "$IG_COOKIES" > /tmp/fb_auto/ig_cookies.txt; fi
           if [ -n "$TT_COOKIES" ]; then printf '%s' "$TT_COOKIES" > /tmp/fb_auto/tt_cookies.txt; fi
 
       - name: Run auto publisher
@@ -65,6 +65,7 @@ jobs:
           FB_TOKEN_ULUM: ${{ secrets.FB_TOKEN_ULUM }}
           FB_TOKEN_TRISTAN: ${{ secrets.FB_TOKEN_TRISTAN }}
           POSTZEN_API_KEY: ${{ secrets.POSTZEN_API_KEY }}
+          APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
           EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
           EMAIL_APP_PASSWORD: ${{ secrets.EMAIL_APP_PASSWORD }}
           EMAIL_TO: ${{ secrets.EMAIL_TO }}
