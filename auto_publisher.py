@@ -11,12 +11,21 @@ POSTZEN_API_URL = 'https' + '://api.postzen.dev/v1'
 POSTZEN_API_KEY = os.environ.get('POSTZEN_API_KEY', '').strip()
 DEFAULT_POSTZEN_TIKTOK_ID = 'j971rv7fd0pt6g10v6wjrfcs718mcmn1'
 
+APIFY_API_BASE = 'https' + '://api.apify.com/v2'
+APIFY_TOKEN = os.environ.get('APIFY_TOKEN', '').strip()
+APIFY_IG_POSTS_ACTOR = 'intropix~instagram-posts-reels-scraper'
+APIFY_IG_STORIES_ACTOR = 'intropix~instagram-stories-scraper'
+IG_POSTS_INTERVAL_SEC = 7200     # every 2 hours (12x/day)
+IG_STORIES_INTERVAL_SEC = 10800  # every 3 hours (8x/day)
+
+YT_BASE = 'https' + '://www.youtube.com'
+IG_BASE = 'https' + '://www.instagram.com'
+FB_BASE = 'https' + '://www.facebook.com'
 
 TMP_DIR = '/tmp/fb_auto'
 TMP_VID = os.path.join(TMP_DIR, 'vid')
 TMP_IG = os.path.join(TMP_DIR, 'ig')
 YT_COOKIES = os.path.join(TMP_DIR, 'yt_cookies.txt')
-IG_COOKIES = os.path.join(TMP_DIR, 'ig_cookies.txt')
 TT_COOKIES = os.path.join(TMP_DIR, 'tt_cookies.txt')
 CONFIG_PATH = 'config.json'
 SEEN_PATH = 'seen.json'
@@ -58,27 +67,6 @@ def safe_json(resp):
         return resp.json()
     except Exception:
         return {'error': {'message': f'HTTP {resp.status_code}: {(resp.text or "")[:300]}'}}
-
-
-def get_ig_cookie():
-    if os.path.exists(IG_COOKIES) and os.path.getsize(IG_COOKIES) > 0:
-        return IG_COOKIES
-    if os.path.exists(YT_COOKIES) and os.path.getsize(YT_COOKIES) > 0:
-        return YT_COOKIES
-    return None
-
-
-def classify_url(url):
-    p = urlparse(url)
-    host = p.netloc.lower()
-    path = p.path.lower()
-    if 'instagram.com' in host or 'instagr.am' in host:
-        if '/stories/' in path:
-            return 'ig_story'
-        if '/reel/' in path or '/reels/' in path:
-            return 'ig_reel'
-        return 'ig_post'
-    return 'youtube'
 
 
 def normalize_ig_username(raw):
@@ -178,21 +166,33 @@ def ensure_jpg(src, out_path):
         subprocess.run(['ffmpeg', '-y', '-i', src, '-q:v', '2', out_path], check=True, capture_output=True)
 
 
+def download_url_to_file(url, dest_path, timeout=180):
+    headers = {
+        'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36'
+    }
+    with requests.get(url, headers=headers, stream=True, timeout=timeout) as r:
+        r.raise_for_status()
+        with open(dest_path, 'wb') as f:
+            for chunk in r.iter_content(chunk_size=1024 * 256):
+                if chunk:
+                    f.write(chunk)
+    return dest_path
+
+
 # ========== فحص المصادر ==========
-def check_yt_channel(channel_url, include_shorts=True, shorts_only=True, limit=5):
+def check_yt_channel(channel_url, include_shorts=False, shorts_only=True, limit=5):
     base = channel_url.strip().rstrip('/')
     if not base:
         return []
-    for suffix in ('/videos', '/shorts', '/streams'):
-        if base.endswith(suffix):
-            base = base[:-len(suffix)]
-            break
     if shorts_only:
-        targets = [base + '/shorts']
+        if base.endswith('/videos') or base.endswith('/streams'):
+            base = base.rsplit('/', 1)[0]
+        targets = [base if base.endswith('/shorts') else base + '/shorts']
     else:
-        targets = [base + '/videos']
-        if include_shorts:
+        targets = [base if any(base.endswith(s) for s in ('/videos', '/shorts', '/streams')) else base + '/videos']
+        if include_shorts and '/shorts' not in targets[0]:
             targets.append(base + '/shorts')
+
     found, seen_local = [], set()
     opts = {
         'extract_flat': True,
@@ -214,92 +214,123 @@ def check_yt_channel(channel_url, include_shorts=True, shorts_only=True, limit=5
                 if vid in seen_local:
                     continue
                 seen_local.add(vid)
-                is_shorts_tab = turl.endswith('/shorts')
-                vurl = e.get('url') or (f'[https://www.youtube.com/shorts/](https://www.youtube.com/shorts/){vid}' if is_shorts_tab else f'[https://www.youtube.com/watch?v=](https://www.youtube.com/watch?v=){vid}')
+                vurl = e.get('url') or f'{YT_BASE}/shorts/{vid}'
                 if not vurl.startswith('http'):
-                    vurl = f'[https://www.youtube.com/shorts/](https://www.youtube.com/shorts/){vid}' if is_shorts_tab else f'[https://www.youtube.com/watch?v=](https://www.youtube.com/watch?v=){vid}'
+                    vurl = f'{YT_BASE}/shorts/{vid}' if shorts_only else f'{YT_BASE}/watch?v={vid}'
                 found.append({'id': f'yt:{vid}', 'url': vurl, 'kind': 'youtube', 'title': e.get('title') or vid})
         except Exception as e:
             print(f'[WARN] YT check failed for {turl}: {e}')
     return found
 
 
-def check_ig_account(username, want_posts=True, want_stories=False, limit=5):
+def call_apify_actor(actor_id, payload, timeout=180):
+    url = f'{APIFY_API_BASE}/acts/{actor_id}/run-sync-get-dataset-items'
+    resp = requests.post(
+        url,
+        params={'token': APIFY_TOKEN},
+        json=payload,
+        timeout=timeout,
+    )
+    if resp.status_code not in (200, 201):
+        raise RuntimeError(f'Apify HTTP {resp.status_code}: {(resp.text or "")[:250]}')
+    data = resp.json()
+    return data if isinstance(data, list) else []
+
+
+def check_ig_apify(username, seen_store, want_posts=True, want_stories=False):
     user = normalize_ig_username(username)
     if not user:
-        return []
+        return [], False
+    if not APIFY_TOKEN:
+        print(f'[WARN] APIFY_TOKEN missing for {user}. Skipping Instagram check.')
+        return [], False
+
+    meta_root = seen_store.setdefault('_ig_meta', {})
+    umeta = meta_root.setdefault(user, {})
+    now = time.time()
+    meta_changed = False
     found, seen_local = [], set()
-    cf = get_ig_cookie()
-    if cf:
-        print(f'[INFO] IG cookie loaded for {user}: {os.path.getsize(cf)} bytes ({os.path.basename(cf)})')
-    else:
-        print(f'[WARN] IG cookie MISSING for {user}! Stories and most IG requests will fail.')
 
-    def dump(target_url, default_kind, max_items):
-        cmd = ['gallery-dl', '-j', '--range', f'1-{max_items}']
-        if cf:
-            cmd += ['--cookies', cf]
-        cmd.append(target_url)
-        try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=90)
-        except Exception as e:
-            print(f'[WARN] IG check timeout ({target_url}): {e}')
-            return
-        raw = (res.stdout or '').strip()
-        err = (res.stderr or '').strip()
-        if not raw:
-            print(f'[WARN] IG empty output ({target_url}) rc={res.returncode} stderr={err[:250]}')
-            return
-        try:
-            data = json.loads(raw)
-        except Exception as e:
-            print(f'[WARN] IG JSON parse error ({target_url}): {e} | head={raw[:180]}')
-            return
-        if not isinstance(data, list):
-            print(f'[WARN] IG unexpected JSON type ({target_url}): {type(data).__name__}')
-            return
-        before = len(found)
-        for entry in data:
-            if not isinstance(entry, list) or len(entry) < 2:
-                continue
-            meta = entry[-1] if isinstance(entry[-1], dict) else {}
-            if default_kind == 'ig_story':
-                mid = str(meta.get('media_id') or meta.get('post_id') or meta.get('id') or '')
-                if not mid:
-                    continue
-                uid = f'igs:{mid}'
-                if uid in seen_local:
-                    continue
-                seen_local.add(uid)
-                surl = meta.get('post_url') or f'[https://www.instagram.com/stories/](https://www.instagram.com/stories/){user}/{mid}/'
-                found.append({'id': uid, 'url': surl, 'kind': 'ig_story', 'title': f'ستوري {user}'})
-            else:
-                sc = meta.get('post_shortcode') or meta.get('shortcode') or meta.get('post_id') or ''
-                if not sc:
-                    continue
-                uid = f'igp:{sc}'
-                if uid in seen_local:
-                    continue
-                seen_local.add(uid)
-                purl = meta.get('post_url') or f'[https://www.instagram.com/p/](https://www.instagram.com/p/){sc}/'
-                kind = 'ig_reel' if default_kind == 'ig_reel' else classify_url(purl)
-                found.append({'id': uid, 'url': purl, 'kind': kind,
-                              'title': (meta.get('description') or f'منشور {user}')[:60]})
-        added = len(found) - before
-        print(f'[INFO] IG {default_kind} ({target_url}): parsed {len(data)} entries, {added} unique item(s).')
-        if added == 0 and data:
-            print(f'[WARN] IG sample ({target_url}): {str(data[0])[:260]}')
-        if err and added == 0:
-            print(f'[WARN] IG stderr ({target_url}): {err[:250]}')
-
-    ig_base = 'https' + '://www.instagram.com'
     if want_posts:
-        dump(f'{ig_base}/{user}/posts/', 'ig_post', limit)
-        dump(f'{ig_base}/{user}/reels/', 'ig_reel', limit)
-    if want_stories:
-        dump(f'{ig_base}/stories/{user}/', 'ig_story', 10)
-    return found
+        last_posts = float(umeta.get('last_posts_ts', 0) or 0)
+        elapsed_p = now - last_posts
+        if elapsed_p >= IG_POSTS_INTERVAL_SEC:
+            umeta['last_posts_ts'] = int(now)
+            meta_changed = True
+            try:
+                items = call_apify_actor(APIFY_IG_POSTS_ACTOR, {'usernames': [user], 'maxPosts': 1})
+                print(f'[INFO] IG Apify posts/reels ({user}): {len(items)} item(s) returned.')
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    pk = str(item.get('post_pk') or item.get('shortcode') or item.get('id') or '').strip()
+                    if not pk:
+                        print(f'[WARN] IG Apify post missing id. keys={list(item.keys())[:10]}')
+                        continue
+                    uid = f'igp:{pk}'
+                    if uid in seen_local:
+                        continue
+                    seen_local.add(uid)
+                    ptype = str(item.get('post_type') or '').lower()
+                    sc = str(item.get('shortcode') or '').strip()
+                    purl = item.get('permalink') or (f'{IG_BASE}/p/{sc}/' if sc else f'{IG_BASE}/{user}/')
+                    kind = 'ig_reel' if ptype == 'reel' else 'ig_post'
+                    caption = item.get('caption') or ''
+                    media_list = item.get('media') or []
+                    found.append({
+                        'id': uid,
+                        'url': purl,
+                        'kind': kind,
+                        'title': (caption.splitlines()[0] if caption else f'منشور {user}')[:60],
+                        'apify_caption': caption,
+                        'apify_media': media_list,
+                        'apify_type': ptype,
+                    })
+            except Exception as e:
+                print(f'[WARN] IG Apify posts check failed ({user}): {e}')
+        else:
+            rem_m = int((IG_POSTS_INTERVAL_SEC - elapsed_p) / 60)
+            print(f'[INFO] IG posts ({user}): next check in ~{rem_m} min (saving Apify credit).')
 
+    if want_stories:
+        last_stories = float(umeta.get('last_stories_ts', 0) or 0)
+        elapsed_s = now - last_stories
+        if elapsed_s >= IG_STORIES_INTERVAL_SEC:
+            umeta['last_stories_ts'] = int(now)
+            meta_changed = True
+            try:
+                items = call_apify_actor(APIFY_IG_STORIES_ACTOR, {'usernames': [user], 'maxResults': 3})
+                print(f'[INFO] IG Apify stories ({user}): {len(items)} item(s) returned.')
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    spk = str(item.get('story_pk') or item.get('id') or '').strip()
+                    if not spk:
+                        print(f'[WARN] IG Apify story missing id. keys={list(item.keys())[:10]}')
+                        continue
+                    uid = f'igs:{spk}'
+                    if uid in seen_local:
+                        continue
+                    seen_local.add(uid)
+                    murl = item.get('media_url') or ''
+                    mtype = str(item.get('media_type') or '').lower()
+                    caption = item.get('caption') or ''
+                    found.append({
+                        'id': uid,
+                        'url': f'{IG_BASE}/stories/{user}/{spk}/',
+                        'kind': 'ig_story',
+                        'title': f'ستوري {user}',
+                        'apify_caption': caption,
+                        'apify_media': [{'media_type': mtype, 'media_url': murl}] if murl else [],
+                        'apify_type': mtype,
+                    })
+            except Exception as e:
+                print(f'[WARN] IG Apify stories check failed ({user}): {e}')
+        else:
+            rem_m = int((IG_STORIES_INTERVAL_SEC - elapsed_s) / 60)
+            print(f'[INFO] IG stories ({user}): next check in ~{rem_m} min (saving Apify credit).')
+
+    return found, meta_changed
 
 
 # ========== التنزيل ==========
@@ -326,8 +357,8 @@ def download_yt(url, shorts_only=True):
                     dur = info.get('duration') or 0
                     w = info.get('width') or 0
                     h = info.get('height') or 0
-                    if '/shorts/' not in url and (dur > 185 or (w and h and w > h)):
-                        return False, 'not_a_short', None
+                    if dur > 180 or (w and h and w > h):
+                        return False, f'not_a_short (dur={dur}s, {w}x{h})', None
                 ydl.download([url])
             vids = glob.glob(os.path.join(TMP_VID, 'video.*'))
             if vids:
@@ -346,86 +377,42 @@ def download_yt(url, shorts_only=True):
     return False, 'yt_download_failed', None
 
 
-def download_ig(url, kind):
+def download_ig_apify(item):
     clean_dir(TMP_VID)
     clean_dir(TMP_IG)
-    cf = get_ig_cookie()
-
-    def try_ytdlp():
-        opts = {
-            'outtmpl': os.path.join(TMP_VID, 'video.%(ext)s'),
-            'format': 'bv*[vcodec^=avc1]+ba[acodec^=mp4a]/b[ext=mp4]/bv*+ba/b',
-            'merge_output_format': 'mp4',
-            'quiet': True,
-            'no_warnings': True,
-        }
-        if cf:
-            opts['cookiefile'] = cf
-        try:
-            with yt_dlp.YoutubeDL(opts) as ydl:
-                info = ydl.extract_info(url, download=True)
-            vids = glob.glob(os.path.join(TMP_VID, 'video.*'))
-            if vids:
-                out_mp4 = os.path.join(TMP_VID, 'final.mp4')
-                convert_video(vids[0], out_mp4)
-                title, desc = make_caption_title(info.get('description') or info.get('title'), 'ريلز إنستغرام')
-                mtype = 'story_video' if kind == 'ig_story' else 'video'
-                return True, '', {
-                    'media_type': mtype,
-                    'paths': [out_mp4],
-                    'title': title,
-                    'description': desc,
-                    'prepend_title': False,
-                }
-        except Exception as e:
-            print(f'     [WARN] IG yt-dlp failed: {str(e)[:200]}')
-            clean_dir(TMP_VID)
-        return False, 'ig_ytdlp_failed', None
-
-    if kind == 'ig_reel':
-        ok, err, data = try_ytdlp()
-        if ok:
-            return True, '', data
-
-    cmd = ['gallery-dl', '-d', TMP_IG, '--write-metadata', '--no-mtime']
-    if cf:
-        cmd += ['--cookies', cf]
-    cmd.append(url)
-    res = subprocess.run(cmd, capture_output=True, text=True)
-    files, caption = [], ''
-    for root, _, fnames in os.walk(TMP_IG):
-        for fn in sorted(fnames):
-            full = os.path.join(root, fn)
-            ext = os.path.splitext(fn)[1].lower()
-            if ext == '.json' and not caption:
-                try:
-                    with open(full, 'r', encoding='utf-8') as jf:
-                        meta = json.load(jf)
-                    caption = meta.get('description') or meta.get('caption') or ''
-                except Exception:
-                    pass
-            elif ext in IMG_EXTS or ext in VID_EXTS:
-                files.append(full)
-    files.sort()
-    if not files:
-        if kind == 'ig_story':
-            ok, err, data = try_ytdlp()
-            return ok, err, data
-        err_lines = (res.stderr or res.stdout or '').strip().splitlines()
-        return False, (err_lines[-1][:120] if err_lines else 'no_media_found'), None
+    kind = item['kind']
+    caption = (item.get('apify_caption') or '').strip()
+    media_list = item.get('apify_media') or []
+    if not media_list:
+        return False, 'apify_no_media_url', None
 
     photos, videos = [], []
-    for k, fp in enumerate(files, 1):
-        ext = os.path.splitext(fp)[1].lower()
-        if ext in IMG_EXTS:
-            out_ext = ext if ext in ('.jpg', '.jpeg', '.png') else '.jpg'
-            out_p = os.path.join(TMP_VID, f'img_{k}{out_ext}')
-            ensure_jpg(fp, out_p)
-            photos.append(out_p)
-        elif ext in VID_EXTS:
-            out_v = os.path.join(TMP_VID, f'vid_{k}.mp4')
-            convert_video(fp, out_v)
-            videos.append(out_v)
+    for k, m in enumerate(media_list, 1):
+        if not isinstance(m, dict):
+            continue
+        murl = (m.get('media_url') or '').strip()
+        if not murl:
+            continue
+        mtype = str(m.get('media_type') or '').lower()
+        is_video = ('video' in mtype) or ('reel' in mtype) or murl.lower().split('?')[0].endswith('.mp4')
+        try:
+            if is_video:
+                raw_v = os.path.join(TMP_IG, f'raw_{k}.mp4')
+                out_v = os.path.join(TMP_VID, f'vid_{k}.mp4')
+                download_url_to_file(murl, raw_v)
+                convert_video(raw_v, out_v)
+                videos.append(out_v)
+            else:
+                raw_i = os.path.join(TMP_IG, f'raw_{k}.jpg')
+                out_i = os.path.join(TMP_VID, f'img_{k}.jpg')
+                download_url_to_file(murl, raw_i)
+                ensure_jpg(raw_i, out_i)
+                photos.append(out_i)
+        except Exception as e:
+            print(f'     [WARN] IG CDN download failed (slide {k}): {str(e)[:180]}')
+
+    if not photos and not videos:
+        return False, 'ig_cdn_download_failed', None
 
     fallback = 'ستوري إنستغرام' if kind == 'ig_story' else ('ريلز إنستغرام' if kind == 'ig_reel' else 'منشور إنستغرام')
     title, desc = make_caption_title(caption, fallback)
@@ -455,7 +442,7 @@ def download_ig(url, kind):
     }
 
 
-# ========== النشر على فيسبوك ==========
+# ========== النشر على فيسبوك (Resumable Chunked للفيديو الكبير) ==========
 def publish_video(page_id, token, path, title, description, prepend_title=True):
     if not os.path.exists(path):
         return False, None, f'file_not_found: {path}'
@@ -465,44 +452,46 @@ def publish_video(page_id, token, path, title, description, prepend_title=True):
     full_desc = ((title + '\n\n' + description).strip() if prepend_title else (description or title).strip())
     endpoint = f'{GRAPH_VIDEO}/{page_id}/videos'
 
-    # 1) Start upload session
-    start_res = safe_json(requests.post(
+    init = safe_json(requests.post(
         endpoint,
         data={'access_token': token, 'upload_phase': 'start', 'file_size': str(file_size)},
         timeout=120,
     ))
-    session_id = start_res.get('upload_session_id')
-    vid = start_res.get('video_id')
+    session_id = init.get('upload_session_id')
+    vid = init.get('video_id')
+    start_offset = int(init.get('start_offset', 0) or 0)
+    end_offset = int(init.get('end_offset', 0) or 0)
     if not session_id or not vid:
-        return False, None, f'chunk_start_failed: {start_res}'
+        return False, None, f'upload_start_failed: {init}'
 
-    # 2) Transfer in chunks
-    start_off = int(start_res.get('start_offset', 0))
-    end_off = int(start_res.get('end_offset', min(file_size, 8 * 1024 * 1024)))
     with open(path, 'rb') as f:
-        while start_off < file_size:
-            f.seek(start_off)
-            chunk = f.read(max(1, end_off - start_off))
+        while start_offset < file_size:
+            chunk_len = max(end_offset - start_offset, 0)
+            if chunk_len <= 0:
+                chunk_len = min(8 * 1024 * 1024, file_size - start_offset)
+            f.seek(start_offset)
+            chunk = f.read(chunk_len)
+            if not chunk:
+                break
             tr = safe_json(requests.post(
                 endpoint,
                 data={
                     'access_token': token,
                     'upload_phase': 'transfer',
                     'upload_session_id': session_id,
-                    'start_offset': str(start_off),
+                    'start_offset': str(start_offset),
                 },
                 files={'video_file_chunk': ('chunk.mp4', chunk, 'application/octet-stream')},
                 timeout=300,
             ))
             if 'start_offset' not in tr or 'end_offset' not in tr:
-                return False, None, f'chunk_transfer_failed: {tr}'
+                return False, None, f'upload_transfer_failed: {tr}'
             new_start = int(tr['start_offset'])
             new_end = int(tr['end_offset'])
-            if new_start == start_off and new_end == end_off:
+            if new_start == start_offset and new_end == end_offset:
                 break
-            start_off, end_off = new_start, new_end
+            start_offset, end_offset = new_start, new_end
 
-    # 3) Finish & publish
     fin = safe_json(requests.post(
         endpoint,
         data={
@@ -516,9 +505,9 @@ def publish_video(page_id, token, path, title, description, prepend_title=True):
         timeout=300,
     ))
     if not (fin.get('success') or 'id' in fin):
-        return False, None, f'chunk_finish_failed: {fin}'
+        return False, None, f'upload_finish_failed: {fin}'
 
-    link = f'[https://www.facebook.com/](https://www.facebook.com/){vid}'
+    link = f'{FB_BASE}/{vid}'
     for _ in range(30):
         r = safe_json(requests.get(f'{GRAPH}/{vid}', params={'fields': 'status', 'access_token': token}, timeout=60))
         phase = r.get('status', {}).get('video_status')
@@ -541,7 +530,7 @@ def publish_photos(page_id, token, photo_paths, caption):
             ))
         if 'id' not in res:
             return False, None, str(res)
-        return True, f"[https://www.facebook.com/](https://www.facebook.com/){res.get('post_id') or res['id']}", ''
+        return True, f"{FB_BASE}/{res.get('post_id') or res['id']}", ''
 
     media_ids = []
     for p in photo_paths:
@@ -562,7 +551,7 @@ def publish_photos(page_id, token, photo_paths, caption):
     res = safe_json(requests.post(f'{GRAPH}/{page_id}/feed', data=data, timeout=300))
     if 'id' not in res:
         return False, None, str(res)
-    return True, f"[https://www.facebook.com/](https://www.facebook.com/){res['id']}", ''
+    return True, f"{FB_BASE}/{res['id']}", ''
 
 
 def publish_photo_story(page_id, token, photo_path):
@@ -582,7 +571,7 @@ def publish_photo_story(page_id, token, photo_path):
     ))
     if not (res.get('success') or 'post_id' in res or 'id' in res):
         return False, None, str(res)
-    return True, f'[https://www.facebook.com/](https://www.facebook.com/){page_id}', ''
+    return True, f'{FB_BASE}/{page_id}', ''
 
 
 def publish_video_story(page_id, token, video_path):
@@ -611,7 +600,7 @@ def publish_video_story(page_id, token, video_path):
     ))
     if not (fin.get('success') or 'post_id' in fin or 'id' in fin):
         return False, None, str(fin)
-    return True, f'[https://www.facebook.com/](https://www.facebook.com/){page_id}', ''
+    return True, f'{FB_BASE}/{page_id}', ''
 
 
 # ========== النشر على تيك توك (PostZen أولاً، ثم الكوكيز كبديل) ==========
@@ -709,6 +698,7 @@ def main():
     skip_old = bool(cfg.get('skip_old_first', True))
     email_on = bool(cfg.get('email', True))
     max_check = int(cfg.get('max_check_per_source', 5))
+    seen_dirty = False
 
     for page_name, pcfg in cfg.get('pages', {}).items():
         if not pcfg.get('enabled'):
@@ -728,9 +718,9 @@ def main():
 
         page_seen = set(seen.get(page_name, []))
         is_first = page_name not in seen
-        shorts_only = bool(pcfg.get('yt_shorts_only', True))
 
         candidates = []
+        shorts_only = bool(pcfg.get('yt_shorts_only', True))
         if yt_url:
             candidates.extend(check_yt_channel(
                 yt_url,
@@ -739,17 +729,21 @@ def main():
                 limit=max_check,
             ))
         if ig_user:
-            candidates.extend(check_ig_account(
+            ig_items, meta_changed = check_ig_apify(
                 ig_user,
+                seen,
                 want_posts=bool(pcfg.get('ig_posts', True)),
                 want_stories=bool(pcfg.get('ig_stories', False)),
-                limit=max_check,
-            ))
+            )
+            if meta_changed:
+                seen_dirty = True
+            candidates.extend(ig_items)
 
         if is_first and skip_old:
             for c in candidates:
                 page_seen.add(c['id'])
             seen[page_name] = sorted(page_seen)[-500:]
+            seen_dirty = True
             save_json(SEEN_PATH, seen)
             print(f'[INIT] Recorded {len(candidates)} existing items for {page_name}. Will publish only new ones.')
             continue
@@ -759,11 +753,10 @@ def main():
 
         for item in reversed(new_items):
             print(f"  -> Processing {item['kind']}: {item['url']}")
-            ok_dl, err_dl, data = (
-                download_yt(item['url'], shorts_only=shorts_only)
-                if item['kind'] == 'youtube'
-                else download_ig(item['url'], item['kind'])
-            )
+            if item['kind'] == 'youtube':
+                ok_dl, err_dl, data = download_yt(item['url'], shorts_only=shorts_only)
+            else:
+                ok_dl, err_dl, data = download_ig_apify(item)
             if not ok_dl:
                 print(f'     [ERR] Download failed: {err_dl}')
                 continue
@@ -772,10 +765,8 @@ def main():
             ok_pub, link, err_pub = False, None, ''
             try:
                 if mtype == 'video':
-                    ok_pub, link, err_pub = publish_video(
-                        page_id, token, data['paths'][0], data['title'],
-                        data['description'], data.get('prepend_title', True)
-                    )
+                    ok_pub, link, err_pub = publish_video(page_id, token, data['paths'][0], data['title'],
+                                                          data['description'], data.get('prepend_title', True))
                 elif mtype == 'photos':
                     ok_pub, link, err_pub = publish_photos(page_id, token, data['paths'], data['description'])
                 elif mtype == 'story_video':
@@ -783,11 +774,7 @@ def main():
                 elif mtype == 'story':
                     s_ok = 0
                     for skind, spath in data['story_items']:
-                        ok1, link1, err1 = (
-                            publish_photo_story(page_id, token, spath)
-                            if skind == 'photo'
-                            else publish_video_story(page_id, token, spath)
-                        )
+                        ok1, link1, err1 = publish_photo_story(page_id, token, spath) if skind == 'photo' else publish_video_story(page_id, token, spath)
                         if ok1:
                             s_ok += 1
                             link = link1
@@ -814,6 +801,7 @@ def main():
                 print(f'     [OK] Published: {link}')
                 page_seen.add(item['id'])
                 seen[page_name] = sorted(page_seen)[-500:]
+                seen_dirty = True
                 save_json(SEEN_PATH, seen)
                 send_email(
                     email_on,
@@ -825,7 +813,10 @@ def main():
 
         if page_name not in seen:
             seen[page_name] = sorted(page_seen)[-500:]
-            save_json(SEEN_PATH, seen)
+            seen_dirty = True
+
+    if seen_dirty:
+        save_json(SEEN_PATH, seen)
 
 
 if __name__ == '__main__':
