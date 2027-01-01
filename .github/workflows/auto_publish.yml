@@ -82,6 +82,7 @@ jobs:
           if ! git diff --quiet seen.json 2>/dev/null || [ -n "$(git status --porcelain seen.json)" ]; then
             git add seen.json
             git commit -m "chore: update seen posts"
+            git pull --rebase origin main || true
             git push
           else
             echo "No new seen.json changes."
