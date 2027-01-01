@@ -29,6 +29,7 @@ YT_COOKIES = os.path.join(TMP_DIR, 'yt_cookies.txt')
 TT_COOKIES = os.path.join(TMP_DIR, 'tt_cookies.txt')
 CONFIG_PATH = 'config.json'
 SEEN_PATH = 'seen.json'
+MAX_SEEN_PER_PAGE = 1000
 
 IMG_EXTS = {'.jpg', '.jpeg', '.png', '.webp'}
 VID_EXTS = {'.mp4', '.mov', '.mkv', '.webm', '.m4v'}
@@ -62,6 +63,16 @@ def save_json(path, data):
         json.dump(data, f, ensure_ascii=False, indent=2)
 
 
+def add_seen(page_seen_list, key):
+    if not key:
+        return page_seen_list
+    if key not in page_seen_list:
+        page_seen_list.append(key)
+    if len(page_seen_list) > MAX_SEEN_PER_PAGE:
+        page_seen_list = page_seen_list[-MAX_SEEN_PER_PAGE:]
+    return page_seen_list
+
+
 def safe_json(resp):
     try:
         return resp.json()
@@ -89,6 +100,16 @@ def make_caption_title(caption, fallback):
         return fallback, ''
     first_line = next((ln.strip() for ln in caption.splitlines() if ln.strip()), fallback)
     return first_line[:100], caption
+
+
+def make_url_fp(url):
+    try:
+        path = urlparse(url or '').path.rstrip('/')
+        if not path:
+            return ''
+        return hashlib.sha1(path.encode('utf-8')).hexdigest()[:16]
+    except Exception:
+        return ''
 
 
 def limit_tiktok_hashtags(text, max_tags=5):
@@ -135,27 +156,54 @@ def probe_streams(src):
         return None, None, None
 
 
-def convert_video(src, out_path):
+def convert_video(src, out_path, extra_audio=None):
     vcodec, pix_fmt, acodec = probe_streams(src)
     ext = os.path.splitext(src)[1].lower()
-    copied = False
-    if ext == '.mp4' and vcodec == 'h264' and pix_fmt == 'yuv420p' and acodec in (None, 'aac'):
-        try:
-            subprocess.run(['ffmpeg', '-y', '-i', src, '-c', 'copy', '-movflags', '+faststart', out_path],
-                           check=True, capture_output=True)
-            copied = True
-        except Exception:
-            copied = False
-    if not copied:
+    if extra_audio and os.path.exists(extra_audio):
         subprocess.run([
-            'ffmpeg', '-y', '-i', src,
+            'ffmpeg', '-y', '-i', src, '-i', extra_audio,
+            '-map', '0:v:0', '-map', '1:a:0',
             '-c:v', 'libx264', '-profile:v', 'high', '-pix_fmt', 'yuv420p',
             '-crf', '18', '-preset', 'fast',
             '-c:a', 'aac', '-b:a', '192k', '-ar', '44100',
-            '-movflags', '+faststart', out_path
+            '-shortest', '-movflags', '+faststart', out_path
         ], check=True, capture_output=True)
+    else:
+        copied = False
+        if ext == '.mp4' and vcodec == 'h264' and pix_fmt == 'yuv420p' and acodec in (None, 'aac'):
+            try:
+                subprocess.run([
+                    'ffmpeg', '-y', '-i', src,
+                    '-map', '0:v:0', '-map', '0:a?',
+                    '-c', 'copy', '-movflags', '+faststart', out_path
+                ], check=True, capture_output=True)
+                copied = True
+            except Exception:
+                copied = False
+        if not copied:
+            subprocess.run([
+                'ffmpeg', '-y', '-i', src,
+                '-map', '0:v:0', '-map', '0:a?',
+                '-c:v', 'libx264', '-profile:v', 'high', '-pix_fmt', 'yuv420p',
+                '-crf', '18', '-preset', 'fast',
+                '-c:a', 'aac', '-b:a', '192k', '-ar', '44100',
+                '-movflags', '+faststart', out_path
+            ], check=True, capture_output=True)
     if os.path.exists(src):
         os.remove(src)
+
+
+def photo_with_audio_to_video(photo_path, audio_path, out_path, duration=15):
+    subprocess.run([
+        'ffmpeg', '-y',
+        '-loop', '1', '-i', photo_path,
+        '-i', audio_path,
+        '-map', '0:v:0', '-map', '1:a:0',
+        '-c:v', 'libx264', '-tune', 'stillimage', '-pix_fmt', 'yuv420p',
+        '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2',
+        '-c:a', 'aac', '-b:a', '192k', '-ar', '44100',
+        '-t', str(duration), '-shortest', '-movflags', '+faststart', out_path
+    ], check=True, capture_output=True)
 
 
 def ensure_jpg(src, out_path):
@@ -177,6 +225,34 @@ def download_url_to_file(url, dest_path, timeout=180):
                 if chunk:
                     f.write(chunk)
     return dest_path
+
+
+def extract_audio_url(obj):
+    if not isinstance(obj, dict):
+        return ''
+    for k in ('audio_url', 'music_url', 'sound_url', 'progressive_download_url'):
+        v = obj.get(k)
+        if isinstance(v, str) and v.startswith('http'):
+            return v.strip()
+    music = obj.get('music') or obj.get('music_info')
+    if isinstance(music, dict):
+        for k in ('audio_url', 'progressive_download_url', 'url'):
+            v = music.get(k)
+            if isinstance(v, str) and v.startswith('http'):
+                return v.strip()
+    return ''
+
+
+def extract_music_label(obj):
+    if not isinstance(obj, dict):
+        return ''
+    title = obj.get('music_title') or ''
+    artist = obj.get('music_artist') or ''
+    music = obj.get('music') or obj.get('music_info')
+    if isinstance(music, dict):
+        title = title or music.get('title') or music.get('song_name') or ''
+        artist = artist or music.get('artist') or music.get('display_artist') or ''
+    return f'{title} - {artist}'.strip(' -')
 
 
 # ========== فحص المصادر ==========
@@ -217,7 +293,13 @@ def check_yt_channel(channel_url, include_shorts=False, shorts_only=True, limit=
                 vurl = e.get('url') or f'{YT_BASE}/shorts/{vid}'
                 if not vurl.startswith('http'):
                     vurl = f'{YT_BASE}/shorts/{vid}' if shorts_only else f'{YT_BASE}/watch?v={vid}'
-                found.append({'id': f'yt:{vid}', 'url': vurl, 'kind': 'youtube', 'title': e.get('title') or vid})
+                found.append({
+                    'id': f'yt:{vid}',
+                    'dedup_keys': [f'yt:{vid}'],
+                    'url': vurl,
+                    'kind': 'youtube',
+                    'title': e.get('title') or vid,
+                })
         except Exception as e:
             print(f'[WARN] YT check failed for {turl}: {e}')
     return found
@@ -263,28 +345,34 @@ def check_ig_apify(username, seen_store, want_posts=True, want_stories=False):
                 for item in items:
                     if not isinstance(item, dict):
                         continue
-                    pk = str(item.get('post_pk') or item.get('shortcode') or item.get('id') or '').strip()
-                    if not pk:
+                    pk = str(item.get('post_pk') or item.get('id') or '').strip()
+                    sc = str(item.get('shortcode') or '').strip()
+                    uid = f'igp:{pk or sc}'
+                    if not (pk or sc):
                         print(f'[WARN] IG Apify post missing id. keys={list(item.keys())[:10]}')
                         continue
-                    uid = f'igp:{pk}'
                     if uid in seen_local:
                         continue
                     seen_local.add(uid)
                     ptype = str(item.get('post_type') or '').lower()
-                    sc = str(item.get('shortcode') or '').strip()
                     purl = item.get('permalink') or (f'{IG_BASE}/p/{sc}/' if sc else f'{IG_BASE}/{user}/')
                     kind = 'ig_reel' if ptype == 'reel' else 'ig_post'
                     caption = item.get('caption') or ''
                     media_list = item.get('media') or []
+                    dedup_keys = [uid]
+                    if sc:
+                        dedup_keys.append(f'igsc:{sc}')
                     found.append({
                         'id': uid,
+                        'dedup_keys': dedup_keys,
                         'url': purl,
                         'kind': kind,
                         'title': (caption.splitlines()[0] if caption else f'منشور {user}')[:60],
                         'apify_caption': caption,
                         'apify_media': media_list,
                         'apify_type': ptype,
+                        'audio_url': extract_audio_url(item),
+                        'music_label': extract_music_label(item),
                     })
             except Exception as e:
                 print(f'[WARN] IG Apify posts check failed ({user}): {e}')
@@ -312,17 +400,26 @@ def check_ig_apify(username, seen_store, want_posts=True, want_stories=False):
                     if uid in seen_local:
                         continue
                     seen_local.add(uid)
-                    murl = item.get('media_url') or ''
+                    murl = (item.get('media_url') or '').strip()
                     mtype = str(item.get('media_type') or '').lower()
                     caption = item.get('caption') or ''
+                    audio_url = extract_audio_url(item)
+                    music_label = extract_music_label(item)
+                    media_fp = make_url_fp(murl)
+                    dedup_keys = [uid]
+                    if media_fp:
+                        dedup_keys.append(f'igsfp:{media_fp}')
                     found.append({
                         'id': uid,
+                        'dedup_keys': dedup_keys,
                         'url': f'{IG_BASE}/stories/{user}/{spk}/',
                         'kind': 'ig_story',
                         'title': f'ستوري {user}',
                         'apify_caption': caption,
-                        'apify_media': [{'media_type': mtype, 'media_url': murl}] if murl else [],
+                        'apify_media': [{'media_type': mtype, 'media_url': murl, 'audio_url': audio_url}] if murl else [],
                         'apify_type': mtype,
+                        'audio_url': audio_url,
+                        'music_label': music_label,
                     })
             except Exception as e:
                 print(f'[WARN] IG Apify stories check failed ({user}): {e}')
@@ -383,6 +480,8 @@ def download_ig_apify(item):
     kind = item['kind']
     caption = (item.get('apify_caption') or '').strip()
     media_list = item.get('apify_media') or []
+    item_audio_url = (item.get('audio_url') or '').strip()
+    music_label = (item.get('music_label') or '').strip()
     if not media_list:
         return False, 'apify_no_media_url', None
 
@@ -394,20 +493,39 @@ def download_ig_apify(item):
         if not murl:
             continue
         mtype = str(m.get('media_type') or '').lower()
+        slide_audio_url = (m.get('audio_url') or item_audio_url or '').strip()
         is_video = ('video' in mtype) or ('reel' in mtype) or murl.lower().split('?')[0].endswith('.mp4')
+
+        audio_path = None
+        if slide_audio_url and kind == 'ig_story':
+            try:
+                audio_path = os.path.join(TMP_IG, f'audio_{k}.m4a')
+                download_url_to_file(slide_audio_url, audio_path)
+            except Exception as e:
+                print(f'     [WARN] Story audio download failed (slide {k}): {str(e)[:150]}')
+                audio_path = None
+
         try:
             if is_video:
                 raw_v = os.path.join(TMP_IG, f'raw_{k}.mp4')
                 out_v = os.path.join(TMP_VID, f'vid_{k}.mp4')
                 download_url_to_file(murl, raw_v)
-                convert_video(raw_v, out_v)
+                convert_video(raw_v, out_v, extra_audio=audio_path)
                 videos.append(out_v)
             else:
                 raw_i = os.path.join(TMP_IG, f'raw_{k}.jpg')
                 out_i = os.path.join(TMP_VID, f'img_{k}.jpg')
                 download_url_to_file(murl, raw_i)
                 ensure_jpg(raw_i, out_i)
-                photos.append(out_i)
+                if kind == 'ig_story' and audio_path:
+                    out_v = os.path.join(TMP_VID, f'story_music_{k}.mp4')
+                    photo_with_audio_to_video(out_i, audio_path, out_v, duration=15)
+                    videos.append(out_v)
+                    print(f'     [INFO] Photo story merged with audio ({music_label or "music"}).')
+                else:
+                    if kind == 'ig_story' and music_label:
+                        print(f'     [INFO] Story has music tag "{music_label}" (no raw audio URL provided by IG/Apify).')
+                    photos.append(out_i)
         except Exception as e:
             print(f'     [WARN] IG CDN download failed (slide {k}): {str(e)[:180]}')
 
@@ -416,6 +534,7 @@ def download_ig_apify(item):
 
     fallback = 'ستوري إنستغرام' if kind == 'ig_story' else ('ريلز إنستغرام' if kind == 'ig_reel' else 'منشور إنستغرام')
     title, desc = make_caption_title(caption, fallback)
+
     if kind == 'ig_story':
         return True, '', {
             'media_type': 'story',
@@ -424,7 +543,9 @@ def download_ig_apify(item):
             'description': desc,
             'prepend_title': False,
         }
-    if videos and not photos:
+
+    # ريلز إنستقرام ← دائماً فيديو فيسبوك عادي (يدعم أي مدة بدون حد 90 ثانية)
+    if kind == 'ig_reel' or (videos and not photos):
         return True, '', {
             'media_type': 'video',
             'paths': videos,
@@ -432,6 +553,8 @@ def download_ig_apify(item):
             'description': desc,
             'prepend_title': False,
         }
+
+    # صور فقط OR كاروسيل مختلط (صور بمنشور واحد + كل فيديو بمنشور منفصل)
     return True, '', {
         'media_type': 'photos',
         'paths': photos,
@@ -716,7 +839,9 @@ def main():
             print(f'[SKIP] {page_name} has no YouTube/Instagram source.')
             continue
 
-        page_seen = set(seen.get(page_name, []))
+        raw_seen = seen.get(page_name, [])
+        page_seen = list(raw_seen) if isinstance(raw_seen, list) else []
+        page_seen_set = set(page_seen)
         is_first = page_name not in seen
 
         candidates = []
@@ -741,14 +866,21 @@ def main():
 
         if is_first and skip_old:
             for c in candidates:
-                page_seen.add(c['id'])
-            seen[page_name] = sorted(page_seen)[-500:]
+                for dk in c.get('dedup_keys') or [c['id']]:
+                    page_seen = add_seen(page_seen, dk)
+                    page_seen_set.add(dk)
+            seen[page_name] = page_seen
             seen_dirty = True
             save_json(SEEN_PATH, seen)
             print(f'[INIT] Recorded {len(candidates)} existing items for {page_name}. Will publish only new ones.')
             continue
 
-        new_items = [c for c in candidates if c['id'] not in page_seen]
+        new_items = []
+        for c in candidates:
+            keys = c.get('dedup_keys') or [c['id']]
+            if any(k in page_seen_set for k in keys):
+                continue
+            new_items.append(c)
         print(f'[INFO] {page_name}: {len(new_items)} new item(s) found.')
 
         for item in reversed(new_items):
@@ -763,21 +895,84 @@ def main():
 
             mtype = data['media_type']
             ok_pub, link, err_pub = False, None, ''
+            published_links = []
             try:
                 if mtype == 'video':
-                    ok_pub, link, err_pub = publish_video(page_id, token, data['paths'][0], data['title'],
-                                                          data['description'], data.get('prepend_title', True))
+                    # يشمل يوتيوب شورتس + ريلز إنستقرام ← فيديو فيسبوك عادي بدون حد 90 ثانية
+                    for v_idx, vpath in enumerate(data.get('paths') or [], 1):
+                        sub_key = f"{item['id']}:v{v_idx}"
+                        if sub_key in page_seen_set:
+                            ok_pub = True
+                            continue
+                        ok1, link1, err1 = publish_video(page_id, token, vpath, data['title'],
+                                                         data['description'], data.get('prepend_title', True))
+                        if ok1:
+                            ok_pub = True
+                            link = link1
+                            published_links.append(link1)
+                            page_seen = add_seen(page_seen, sub_key)
+                            page_seen_set.add(sub_key)
+                            seen[page_name] = page_seen
+                            save_json(SEEN_PATH, seen)
+                        else:
+                            err_pub = err1
+
                 elif mtype == 'photos':
-                    ok_pub, link, err_pub = publish_photos(page_id, token, data['paths'], data['description'])
-                elif mtype == 'story_video':
-                    ok_pub, link, err_pub = publish_video_story(page_id, token, data['paths'][0])
+                    # 1) نشر جميع الصور معاً بمنشور واحد
+                    photo_paths = data.get('paths') or []
+                    if photo_paths:
+                        sub_p_key = f"{item['id']}:photos"
+                        if sub_p_key not in page_seen_set:
+                            ok1, link1, err1 = publish_photos(page_id, token, photo_paths, data['description'])
+                            if ok1:
+                                ok_pub = True
+                                link = link1
+                                published_links.append(link1)
+                                page_seen = add_seen(page_seen, sub_p_key)
+                                page_seen_set.add(sub_p_key)
+                                seen[page_name] = page_seen
+                                save_json(SEEN_PATH, seen)
+                            else:
+                                err_pub = err1
+                        else:
+                            ok_pub = True
+
+                    # 2) إذا وُجد فيديو مع الصور، نشر كل فيديو بمنشور منفصل مستقل
+                    for v_idx, vpath in enumerate(data.get('extra_videos') or [], 1):
+                        sub_v_key = f"{item['id']}:xv{v_idx}"
+                        if sub_v_key in page_seen_set:
+                            continue
+                        print(f'     -> Mixed carousel: publishing video {v_idx} in a separate post...')
+                        ok2, link2, err2 = publish_video(page_id, token, vpath, data['title'],
+                                                         data['description'], prepend_title=False)
+                        if ok2:
+                            ok_pub = True
+                            link = link2
+                            published_links.append(link2)
+                            page_seen = add_seen(page_seen, sub_v_key)
+                            page_seen_set.add(sub_v_key)
+                            seen[page_name] = page_seen
+                            save_json(SEEN_PATH, seen)
+                        else:
+                            err_pub = err2
+
                 elif mtype == 'story':
+                    # ستوري إنستقرام فقط ← ستوري فيسبوك (فيديو بالصوت الأصلي أو صورة)
                     s_ok = 0
-                    for skind, spath in data['story_items']:
+                    for s_idx, (skind, spath) in enumerate(data.get('story_items') or [], 1):
+                        sub_s_key = f"{item['id']}:s{s_idx}"
+                        if sub_s_key in page_seen_set:
+                            s_ok += 1
+                            continue
                         ok1, link1, err1 = publish_photo_story(page_id, token, spath) if skind == 'photo' else publish_video_story(page_id, token, spath)
                         if ok1:
                             s_ok += 1
                             link = link1
+                            published_links.append(link1)
+                            page_seen = add_seen(page_seen, sub_s_key)
+                            page_seen_set.add(sub_s_key)
+                            seen[page_name] = page_seen
+                            save_json(SEEN_PATH, seen)
                         else:
                             err_pub = err1
                     ok_pub = s_ok > 0
@@ -798,21 +993,24 @@ def main():
                     tt_note = f'\n\nتيك توك ({tt_user}): فشل النشر ⚠️ ({err_tt})'
 
             if ok_pub:
-                print(f'     [OK] Published: {link}')
-                page_seen.add(item['id'])
-                seen[page_name] = sorted(page_seen)[-500:]
+                for dk in item.get('dedup_keys') or [item['id']]:
+                    page_seen = add_seen(page_seen, dk)
+                    page_seen_set.add(dk)
+                seen[page_name] = page_seen
                 seen_dirty = True
                 save_json(SEEN_PATH, seen)
+                all_links = '\n'.join(published_links) if published_links else (link or '')
+                print(f'     [OK] Published: {all_links}')
                 send_email(
                     email_on,
                     f"تم النشر تلقائياً ({page_name}): {data['title']}",
-                    f"الصفحة:\n{page_name}\n\nالعنوان:\n{data['title']}\n\nالوصف:\n{data['description']}\n\nرابط فيسبوك:\n{link}{tt_note}\n\nالرابط الأصلي:\n{item['url']}"
+                    f"الصفحة:\n{page_name}\n\nالعنوان:\n{data['title']}\n\nالوصف:\n{data['description']}\n\nرابط فيسبوك:\n{all_links}{tt_note}\n\nالرابط الأصلي:\n{item['url']}"
                 )
             else:
                 print(f'     [ERR] Publish failed: {err_pub[:300]}')
 
         if page_name not in seen:
-            seen[page_name] = sorted(page_seen)[-500:]
+            seen[page_name] = page_seen
             seen_dirty = True
 
     if seen_dirty:
