@@ -87,12 +87,15 @@
     "igsfp:7c75ded77c334c1a",
     "igp:4065160017768093502:v1",
     "igp:4065160017768093502",
-    "igsc:DhqWX9-MBc-"
+    "igsc:DhqWX9-MBc-",
+    "igs:4065300139809691536:s1",
+    "igs:4065300139809691536",
+    "igsfp:b03fa256f574af8a"
   ],
   "_ig_meta": {
     "tristynleeofficial": {
-      "last_posts_ts": 1798835619,
-      "last_stories_ts": 1798835619
+      "last_posts_ts": 1798854232,
+      "last_stories_ts": 1798854232
     }
   }
 }
